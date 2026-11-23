@@ -11,7 +11,8 @@
 - `SimpleDnsError::NameDecodeLimitExceeded`
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
   without a copy and without the UTF-8 conversion of `Display`
-
+- `Packet::parse_with_name_step_limit`, to parse with a tighter limit on decoded labels and
+  pointers than `Packet::parse` applies
 
 ### Breaking
 - Removed `SimpleDnsError::InvalidQType`, which is no longer returned since unknown
