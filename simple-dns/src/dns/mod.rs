@@ -104,10 +104,7 @@ impl TryFrom<u16> for QTYPE {
             253 => Ok(QTYPE::MAILB),
             254 => Ok(QTYPE::MAILA),
             255 => Ok(QTYPE::ANY),
-            v => match TYPE::from(v) {
-                TYPE::Unknown(_) => Err(Self::Error::InvalidQType(v)),
-                ty => Ok(ty.into()),
-            },
+            v => Ok(TYPE::from(v).into()),
         }
     }
 }

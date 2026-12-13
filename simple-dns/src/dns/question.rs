@@ -91,7 +91,7 @@ impl<'a> WireFormat<'a> for Question<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{lib::Vec, CLASS, TYPE};
+    use crate::{lib::Vec, Packet, CLASS, TYPE};
 
     use super::*;
 
@@ -138,5 +138,23 @@ mod tests {
         let parsed = Question::parse(&mut BytesBuffer::new(&bytes)).unwrap();
 
         assert!(parsed.unicast_response);
+    }
+
+    #[test]
+    fn unknown_qtype_round_trips() {
+        let qtype = QTYPE::try_from(65280).unwrap();
+        assert_eq!(qtype, QTYPE::TYPE(TYPE::Unknown(65280)));
+        assert_eq!(u16::from(qtype), 65280);
+
+        let mut packet = Packet::new_query(1);
+        packet.questions.push(Question::new(
+            "mail.example.com".try_into().unwrap(),
+            qtype,
+            CLASS::IN.into(),
+            false,
+        ));
+
+        let bytes = packet.build_bytes_vec().unwrap();
+        assert_eq!(Packet::parse(&bytes).unwrap().questions[0].qtype, qtype);
     }
 }
