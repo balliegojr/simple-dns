@@ -9,8 +9,6 @@ pub enum SimpleDnsError {
     InvalidClass(u16),
     /// Invalid value for QCLASS type
     InvalidQClass(u16),
-    /// Invalid value for QTYPE type
-    InvalidQType(u16),
     /// Service Name doesn't follow RFC rules
     InvalidServiceName,
     /// Service Name Label doesn't follow RFC rules
@@ -54,9 +52,6 @@ impl Display for SimpleDnsError {
             }
             SimpleDnsError::InvalidQClass(qclass) => {
                 write!(f, "Provided Qclass is invalid: {qclass}")
-            }
-            SimpleDnsError::InvalidQType(qtype) => {
-                write!(f, "Provided QType is invalid: {qtype}")
             }
             SimpleDnsError::InvalidServiceName => write!(f, "Provided service name is not valid"),
             SimpleDnsError::InvalidServiceLabel => {

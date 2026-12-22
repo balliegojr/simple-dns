@@ -1,8 +1,18 @@
 # Unreleased
 
+### Fix
+- Parsing a question with an unknown QTYPE no longer fails, the value is kept as
+  `QTYPE::TYPE(TYPE::Unknown(_))` [#94]
+
+
 ### Added
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
   without a copy and without the UTF-8 conversion of `Display`
+
+
+### Breaking
+- Removed `SimpleDnsError::InvalidQType`, which is no longer returned since unknown
+  QTYPE values are accepted
 
 # 0.13.1
 
