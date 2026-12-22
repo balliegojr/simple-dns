@@ -1,5 +1,6 @@
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -9,21 +10,30 @@ fn main() {
         .expect("bind9 directory not found — ensure the submodule is initialized");
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
 
-    let dns_libs = bind9_dir.join("lib/dns/.libs");
-    let isc_libs = bind9_dir.join("lib/isc/.libs");
+    // Meson build directory, holds both the shared libraries and the generated headers
+    let build_dir = bind9_dir.join("build");
 
-    println!("cargo:rustc-link-search=native={}", dns_libs.display());
-    println!("cargo:rustc-link-search=native={}", isc_libs.display());
-    println!("cargo:rustc-link-lib=dns");
-    println!("cargo:rustc-link-lib=isc");
+    println!("cargo:rustc-link-search=native={}", build_dir.display());
+    println!("cargo:rustc-link-lib={}", library_name(&build_dir, "dns"));
+    println!("cargo:rustc-link-lib={}", library_name(&build_dir, "isc"));
     println!("cargo:rustc-link-lib=atomic");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dns_libs.display());
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", isc_libs.display());
+    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", build_dir.display());
 
     let bindings = bindgen::Builder::default()
         .header("wrapper.h")
-        .clang_arg(format!("-I{}", bind9_dir.join("lib/dns/include").display()))
-        .clang_arg(format!("-I{}", bind9_dir.join("lib/isc/include").display()))
+        .clang_args(
+            [&bind9_dir, &build_dir]
+                .iter()
+                .flat_map(|root| ["lib/dns/include", "lib/isc/include"].map(|dir| root.join(dir)))
+                .map(|include| format!("-I{}", include.display())),
+        )
+        // bind9 headers use the C23 `constexpr` keyword, which not every libclang supports.
+        // This is the same fallback bind9's own build applies for older compilers.
+        .clang_arg("-Dconstexpr=static const")
+        // Only generate what the tests use, bindgen can't represent every item in bind9 headers
+        .allowlist_function("dns_(rdata|rdatacallbacks|compress)_.*|isc__mem_create|isc_lex_.*")
+        .allowlist_type("dns_decompress_.*")
+        .allowlist_var("dns_rootname|ISC_BUFFER_MAGIC")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
         .expect("Failed to generate bindings");
@@ -31,4 +41,17 @@ fn main() {
     bindings
         .write_to_file(out_path)
         .expect("Couldn't write bindings");
+}
+
+/// Meson includes the version in the library file name, e.g. `libdns-9.21.29.so`
+fn library_name(build_dir: &Path, name: &str) -> String {
+    let prefix = format!("lib{name}-");
+    fs::read_dir(build_dir)
+        .expect("bind9 build directory not found — build bind9 with meson first")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .find_map(|file| {
+            let version = file.strip_prefix(&prefix)?.strip_suffix(".so")?;
+            Some(format!("{name}-{version}"))
+        })
+        .unwrap_or_else(|| panic!("lib{name} not found — build bind9 with meson first"))
 }
