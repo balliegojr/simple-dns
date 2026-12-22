@@ -18,6 +18,11 @@ pub fn wire_to_text(data: &[u8], class: u16, type_: u16) -> String {
         let mut intermediate_buffer = buffer_init(&mut intermediate_bytes);
         let mut text_buffer = buffer_init(&mut text_bytes);
 
+        // Same as DNS_DECOMPRESS_INITIALIZER, with compression pointers permitted
+        let mut decompress: dns_decompress_t = mem::zeroed();
+        decompress.policy = dns_decompress_policy_DNS_DECOMPRESS_PERMITTED;
+        decompress.budget = u32::MAX;
+
         dns_rdata_init(&mut rdata);
         assert_eq!(
             0,
@@ -26,7 +31,7 @@ pub fn wire_to_text(data: &[u8], class: u16, type_: u16) -> String {
                 class,
                 type_,
                 &mut source_buffer,
-                dns_decompress_DNS_DECOMPRESS_ALWAYS,
+                &mut decompress,
                 &mut intermediate_buffer,
             ),
             "bind9 failed to parse wire data"
@@ -60,7 +65,7 @@ pub fn text_to_wire(data: &str, class: u16, type_: u16) -> Vec<u8> {
         let mut lex: *mut isc_lex_t = mem::zeroed();
         let mut callbacks: dns_rdatacallbacks_t = mem::zeroed();
 
-        isc__mem_create(&mut mctx);
+        isc__mem_create(c"bind9-tests".as_ptr(), &mut mctx);
         isc_lex_create(mctx, 64, &mut lex);
         assert_eq!(0, isc_lex_openbuffer(lex, &mut source_buffer));
 

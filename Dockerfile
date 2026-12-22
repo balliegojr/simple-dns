@@ -13,11 +13,11 @@ RUN apt-get update && apt-get install -y \
     liburcu-dev \
     libcap-dev \
     libuv1-dev \
+    liblmdb-dev \
     clang \
     libclang-dev \
-    autoconf \
-    automake \
-    libtool \
+    meson \
+    ninja-build \
     git \
     && rm -rf /var/lib/apt/lists/*
 
@@ -30,7 +30,7 @@ WORKDIR /build
 
 COPY . .
 
-RUN cd bind9 && autoreconf -fi && ./configure --disable-doh && make &&  make install && ldconfig
+RUN cd bind9 && echo docker > srcid && meson setup build -Ddoh=disabled -Ddoc=disabled && ninja -C build
 
 ENV RUSTFLAGS="-C linker-features=-lld"
 RUN cd bind9-tests && cargo build 
