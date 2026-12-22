@@ -14,6 +14,12 @@ use super::{
 const POINTER_MASK: u8 = 0b1100_0000;
 const POINTER_MASK_U16: u16 = 0b1100_0000_0000_0000;
 const MAX_COMPRESSION_OFFSET: u64 = !POINTER_MASK_U16 as u64;
+/// How many compression pointers may be followed while parsing one name. Same value as BIND's
+/// `DNS_NAME_MAXHOPS`. An encoder that only points at labels needs at most one per label.
+const MAX_NAME_HOPS: usize = 128;
+/// How many times in a row a compression pointer may target another pointer while parsing a name.
+/// Same value as BIND's `DNS_NAME_MAXINDIRECTS`.
+const MAX_NAME_INDIRECTS: usize = 2;
 
 // NOTE: there are no extend labels implemented today
 // const EXTENDED_LABEL: u8 = 0b0100_0000;
@@ -53,6 +59,16 @@ const MAX_COMPRESSION_OFFSET: u64 = !POINTER_MASK_U16 as u64;
 ///
 /// The escapes exist only in text. In the wire format, labels are length-prefixed and hold
 /// any octet.
+///
+/// # Compression pointers
+///
+/// Parsing a name fails with [`SimpleDnsError::InvalidDnsPacket`] if a compression pointer does
+/// not point backwards, if more than 3 pointers follow each other without a label between them, or
+/// if the name takes more than 128 pointers in total. Names written by this crate never point at a pointer. See [`Packet::parse`] for the limit on
+/// the pointers followed by all the names of a packet.
+///
+/// [`SimpleDnsError::InvalidDnsPacket`]: crate::SimpleDnsError::InvalidDnsPacket
+/// [`Packet::parse`]: crate::Packet::parse
 ///
 /// ```
 /// # use simple_dns::Name;
@@ -326,22 +342,28 @@ impl<'a> Name<'a> {
 impl<'a> WireFormat<'a> for Name<'a> {
     const MINIMUM_LEN: usize = 1;
 
-    fn parse(data: &mut BytesBuffer<'a, '_>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
     {
         // Parse labels will extract labels until it finds a 0 len label
         // or a pointer  to another label
         fn parse_labels<'a>(
-            data: &mut BytesBuffer<'a, '_>,
+            data: &mut BytesBuffer<'a>,
             name_len: &mut usize,
             labels: &mut Vec<Label<'a>>,
+            budget: &mut usize,
         ) -> crate::Result<Option<usize>> {
             loop {
                 match data.get_u8()? {
                     0 => break Ok(None),
                     len if len & POINTER_MASK == POINTER_MASK => {
-                        data.take_step()?;
+                        if *budget == 0 {
+                            return Err(crate::SimpleDnsError::NameDecodeLimitExceeded);
+                        }
+
+                        *budget -= 1;
+
                         let mut pointer = len as u16;
                         pointer <<= 8;
                         pointer += data.get_u8()? as u16;
@@ -361,8 +383,6 @@ impl<'a> WireFormat<'a> for Name<'a> {
                             return Err(crate::SimpleDnsError::InvalidServiceLabel);
                         }
 
-                        data.take_step()?;
-
                         // Parsing allow invalid characters in the label.
                         // However, the length of the label must be validated (above)
                         labels.push(Label::new_unchecked(data.get_slice(len as usize)?));
@@ -373,17 +393,38 @@ impl<'a> WireFormat<'a> for Name<'a> {
 
         let mut labels = Vec::new();
         let mut name_len = 0usize;
+        let mut budget = data.budget();
 
-        let mut pointer = parse_labels(data, &mut name_len, &mut labels)?;
+        let mut pointer = parse_labels(data, &mut name_len, &mut labels, &mut budget)?;
 
-        let mut data = data.clone();
+        let mut new_data = data.clone();
+        let mut hops = 0;
+        let mut indirects = 0;
         while let Some(p) = pointer {
             // By creating a new buffer, it is possible to simplify the parse routine since
             // the original buffer position will remain intact when iterating throught the
             // pointers
-            data = data.new_at(p)?;
-            pointer = parse_labels(&mut data, &mut name_len, &mut labels)?;
+            hops += 1;
+            if hops > MAX_NAME_HOPS {
+                return Err(crate::SimpleDnsError::InvalidDnsPacket);
+            }
+
+            new_data = new_data.new_at(p)?;
+            let labels_before = labels.len();
+            pointer = parse_labels(&mut new_data, &mut name_len, &mut labels, &mut budget)?;
+
+            // A pointer and no new label means that the jump landed directly on a pointer
+            if pointer.is_some() && labels.len() == labels_before {
+                indirects += 1;
+                if indirects > MAX_NAME_INDIRECTS {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                }
+            } else {
+                indirects = 0;
+            }
         }
+
+        data.set_budget(budget);
 
         Ok(Self { labels })
     }
@@ -529,6 +570,97 @@ mod tests {
             Name::parse(&mut data),
             Err(SimpleDnsError::InvalidDnsPacket)
         );
+    }
+
+    #[test]
+    fn parse_decreases_budget_by_one_for_each_pointer() -> crate::Result<()> {
+        // `local` at offset 0, followed by entries of one label and a pointer to the previous
+        // entry: 23 -> 19 -> 15 -> 11 -> 7 -> 0
+        let mut data = BytesBuffer::with_budget(
+            b"\x05local\x00\x01a\xc0\x00\x01b\xc0\x07\x01c\xc0\x0b\x01d\xc0\x0f\x01e\xc0\x13",
+            10,
+        );
+        data.advance(23)?;
+
+        let name = Name::parse(&mut data)?;
+
+        assert_eq!("e.d.c.b.a.local", name.to_string());
+        assert_eq!(5, data.budget());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_limits_pointers_that_target_pointers() -> crate::Result<()> {
+        // `local` at offset 0, followed by pointers that each target the previous entry
+        let bytes = b"\x05local\x00\xc0\x00\xc0\x07\xc0\x09\xc0\x0b";
+
+        // 3 pointers in a row: 11 -> 9 -> 7 -> 0
+        let mut data = BytesBuffer::new(bytes);
+        data.advance(11)?;
+        assert_eq!("local", Name::parse(&mut data)?.to_string());
+
+        // 4 pointers in a row: 13 -> 11 -> 9 -> 7 -> 0
+        let mut data = BytesBuffer::new(bytes);
+        data.advance(13)?;
+        assert_eq!(
+            Name::parse(&mut data),
+            Err(SimpleDnsError::InvalidDnsPacket)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_resets_the_pointer_to_pointer_count_at_each_label() -> crate::Result<()> {
+        // two runs of 3 pointers, with the label `a` between them
+        let mut data = BytesBuffer::new(
+            b"\x05local\x00\xc0\x00\xc0\x07\xc0\x09\x01a\xc0\x09\xc0\x0d\xc0\x11\xc0\x13",
+        );
+        data.advance(21)?;
+
+        assert_eq!("a.local", Name::parse(&mut data)?.to_string());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_limits_the_pointers_of_one_name() -> crate::Result<()> {
+        // Returns a buffer positioned at the top of a chain of `hops` pointers that ends at the
+        // root. Every other entry has a label, so pointers never target pointers twice in a row
+        fn chain(hops: usize) -> Vec<u8> {
+            let mut bytes = vec![0];
+            let mut top = 0u16;
+            for i in 0..hops {
+                let entry = bytes.len() as u16;
+                if i % 2 == 0 {
+                    bytes.extend_from_slice(b"\x01a");
+                }
+                bytes.extend_from_slice(&(POINTER_MASK_U16 | top).to_be_bytes());
+                top = entry;
+            }
+            bytes
+        }
+
+        fn parse_top(bytes: &[u8]) -> crate::Result<Name<'_>> {
+            // the last entry of an even length chain is a bare pointer
+            let mut data = BytesBuffer::new(bytes);
+            data.advance(bytes.len() - 2)?;
+            Name::parse(&mut data)
+        }
+
+        assert_eq!(64, parse_top(&chain(128))?.get_labels().len());
+        assert_eq!(
+            parse_top(&chain(130)),
+            Err(SimpleDnsError::InvalidDnsPacket)
+        );
+
+        // 129 pointers: the last entry of an odd length chain starts with a label
+        let bytes = chain(129);
+        let mut data = BytesBuffer::new(&bytes);
+        data.advance(bytes.len() - 4)?;
+        assert_eq!(
+            Name::parse(&mut data),
+            Err(SimpleDnsError::InvalidDnsPacket)
+        );
+        Ok(())
     }
 
     #[test]

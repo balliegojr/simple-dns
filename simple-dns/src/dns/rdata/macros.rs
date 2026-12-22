@@ -23,7 +23,7 @@ macro_rules! rr_wrapper {
 
         impl<'a> WireFormat<'a> for $t<'a> {
             const MINIMUM_LEN: usize = 0;
-            fn parse(data: &mut BytesBuffer<'a, '_>) -> crate::Result<Self>
+            fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
             where
                 Self: Sized,
             {
@@ -80,7 +80,7 @@ macro_rules! rdata_enum {
         impl<'a> WireFormat<'a> for RData<'a> {
             const MINIMUM_LEN: usize = 10;
 
-            fn parse(data: &mut BytesBuffer<'a, '_>) -> crate::Result<Self>
+            fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
             where
                 Self: Sized,
             {
@@ -91,7 +91,10 @@ macro_rules! rdata_enum {
                 // parsing code
                 if rdatatype == TYPE::OPT {
                     let mut opt_data = data.new_limited_to(rdatalen + 8)?;
-                    return Ok(RData::OPT(OPT::parse(&mut opt_data)?))
+                    let opt = OPT::parse(&mut opt_data)?;
+                    data.set_budget(opt_data.budget());
+
+                    return Ok(RData::OPT(opt));
                 }
 
                 data.advance(8)?;
@@ -99,8 +102,11 @@ macro_rules! rdata_enum {
                     return Ok(RData::Empty(rdatatype));
                 }
 
-                let mut data = data.new_limited_to(rdatalen)?;
-                parse_rdata(&mut data, rdatatype)
+                let mut limited_data = data.new_limited_to(rdatalen)?;
+                let rdata = parse_rdata(&mut limited_data, rdatatype)?;
+                data.set_budget(limited_data.budget());
+
+                Ok(rdata)
             }
 
             fn write_to<T: Write>(
@@ -172,7 +178,7 @@ macro_rules! rdata_enum {
             }
         }
 
-        fn parse_rdata<'a>(data: &mut BytesBuffer<'a, '_>, rdatatype: TYPE) -> crate::Result<RData<'a>> {
+        fn parse_rdata<'a>(data: &mut BytesBuffer<'a>, rdatatype: TYPE) -> crate::Result<RData<'a>> {
             let rdata = match rdatatype {
                 $(
                     TYPE::$i => RData::$i($i::parse(data)?),

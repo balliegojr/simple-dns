@@ -27,7 +27,7 @@ pub enum SimpleDnsError {
     FailedToWrite,
     /// Invalid utf8 string
     InvalidUtf8String(FromUtf8Error),
-    /// The names of a packet decode to more labels and pointers than the parser allows
+    /// The names of a packet follow more compression pointers than the parser allows
     NameDecodeLimitExceeded,
 }
 
@@ -81,7 +81,7 @@ impl Display for SimpleDnsError {
             SimpleDnsError::NameDecodeLimitExceeded => {
                 write!(
                     f,
-                    "Names of the packet decode to too many labels and pointers"
+                    "Names of the packet follow too many compression pointers"
                 )
             }
         }

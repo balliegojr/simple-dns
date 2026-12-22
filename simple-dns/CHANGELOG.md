@@ -4,14 +4,16 @@
 - Parsing a question with an unknown QTYPE no longer fails, the value is kept as
   `QTYPE::TYPE(TYPE::Unknown(_))` [#94]
 - `Packet::parse` returns `SimpleDnsError::NameDecodeLimitExceeded` when the names of a packet
-  decode to more than 4 labels and compression pointers per byte of the packet. Pointers to long
-  names, or long chains of pointers, made a 64 KiB packet decode to over a million labels [#87]
+  follow more than 4 compression pointers per byte of the packet, so many names can't keep walking
+  the same long chain of pointers. Labels are not counted [#87]
+- Parsing a name with more than 3 compression pointers in a row, without a label between them,
+  or with more than 128 pointers in total, fails with `SimpleDnsError::InvalidDnsPacket` [#87]
 
 ### Added
 - `SimpleDnsError::NameDecodeLimitExceeded`
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
   without a copy and without the UTF-8 conversion of `Display`
-- `Packet::parse_with_name_step_limit`, to parse with a tighter limit on decoded labels and
+- `Packet::parse_with_pointer_budget`, to parse with a tighter limit on followed compression
   pointers than `Packet::parse` applies
 
 ### Breaking
