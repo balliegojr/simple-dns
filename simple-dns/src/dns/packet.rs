@@ -1,5 +1,3 @@
-use core::cell::Cell;
-
 use super::{Header, PacketFlag, Question, ResourceRecord, WireFormat, OPCODE};
 use crate::{
     bytes_buffer::BytesBuffer,
@@ -114,29 +112,29 @@ impl<'a> Packet<'a> {
 
     /// Parses a packet from a slice of bytes
     ///
-    /// Fails with [`SimpleDnsError::NameDecodeLimitExceeded`] when the names decode to more than 4
-    /// labels and pointers per byte of the packet.
+    /// Fails with [`SimpleDnsError::NameDecodeLimitExceeded`] when the names follow more than 4
+    /// compression pointers per byte of the packet, counted across all names. Labels are not
+    /// counted.
+    ///
+    /// Fails with [`SimpleDnsError::InvalidDnsPacket`] when a name follows more than 3 pointers in
+    /// a row or more than 128 in total, see [`Name`](crate::Name#compression-pointers).
     ///
     /// [`SimpleDnsError::NameDecodeLimitExceeded`]: crate::SimpleDnsError::NameDecodeLimitExceeded
+    /// [`SimpleDnsError::InvalidDnsPacket`]: crate::SimpleDnsError::InvalidDnsPacket
     pub fn parse(data: &'a [u8]) -> crate::Result<Self> {
-        // A 2 bytes pointer can decode to 127 labels, and a pointer can point to a pointer, so a
-        // hostile 64 KiB packet decodes to over a million labels. Realistic packets stay below 4
-        // steps per byte. The densest measured, ip6.arpa CNAMEs that target each other, take 3.1.
-        // A large record set whose owner has more than 63 labels is legal, but exceeds the limit.
-        const MAX_STEPS_PER_BYTE: usize = 4;
-
-        Self::parse_with_name_step_limit(data, data.len().saturating_mul(MAX_STEPS_PER_BYTE))
+        const MAX_POINTERS_PER_BYTE: usize = 4;
+        Self::parse_with_pointer_budget(data, data.len().saturating_mul(MAX_POINTERS_PER_BYTE))
     }
 
-    /// Parses a packet, decoding at most `max_steps` labels and pointers across all names
+    /// Parses a packet, following at most `budget` compression pointers across all names
     ///
     /// Use this for a tighter limit than [`Packet::parse`] applies when the expected packets are
     /// small. Fails with [`SimpleDnsError::NameDecodeLimitExceeded`] when the names need more.
+    /// Labels are not counted, and the per name limits of [`Packet::parse`] apply too.
     ///
     /// [`SimpleDnsError::NameDecodeLimitExceeded`]: crate::SimpleDnsError::NameDecodeLimitExceeded
-    pub fn parse_with_name_step_limit(data: &'a [u8], max_steps: usize) -> crate::Result<Self> {
-        let steps_left = Cell::new(max_steps);
-        let mut data = BytesBuffer::with_step_limit(data, &steps_left);
+    pub fn parse_with_pointer_budget(data: &'a [u8], budget: usize) -> crate::Result<Self> {
+        let mut data = BytesBuffer::with_budget(data, budget);
         let mut header = Header::parse(&mut data)?;
 
         let questions = Self::parse_section(&mut data, header.questions)?;
@@ -162,7 +160,7 @@ impl<'a> Packet<'a> {
     }
 
     fn parse_section<T: WireFormat<'a>>(
-        data: &mut BytesBuffer<'a, '_>,
+        data: &mut BytesBuffer<'a>,
         items_count: u16,
     ) -> crate::Result<Vec<T>> {
         // Prevents unnecessary memory allocation for poorly formated or empty packets trying to

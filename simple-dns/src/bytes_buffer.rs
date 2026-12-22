@@ -1,5 +1,3 @@
-use core::cell::Cell;
-
 /// This buffer is used to read bytes from a slice in a safe way. It keeps track of the current
 /// position and ensures that the buffer does not read past the end of the slice.
 ///
@@ -8,46 +6,44 @@ use core::cell::Cell;
 ///
 /// `peek_*` functions return the value at the specified offset without advancing the buffer position.
 ///
-/// An optional step limit, shared with every derived buffer, bounds the labels and pointers that
-/// names decode. See [`BytesBuffer::take_step`].
+/// A pointer budget bounds the compression pointers that all the names of a message follow. Labels
+/// are not counted. See [`BytesBuffer::with_budget`].
 #[derive(Debug, Clone)]
-pub struct BytesBuffer<'a, 'b> {
+pub struct BytesBuffer<'a> {
     data: &'a [u8],
     offset: usize,
-    steps_left: Option<&'b Cell<usize>>,
+    ptr_budget: usize,
 }
 
-impl<'a, 'b> BytesBuffer<'a, 'b> {
+impl<'a> BytesBuffer<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         Self {
             data,
             offset: 0,
-            steps_left: None,
+            ptr_budget: u32::MAX as usize,
         }
     }
 
-    /// Returns a new buffer whose names decode at most `steps_left` labels and pointers
+    /// Returns a new buffer whose names follow at most `ptr_budget` compression pointers
     ///
-    /// The limit is shared with every buffer derived from this one.
-    pub fn with_step_limit(data: &'a [u8], steps_left: &'b Cell<usize>) -> Self {
+    /// Derived buffers start with the budget left in this one. A parser that reads names from a
+    /// derived buffer must give what is left back with [`BytesBuffer::set_budget`].
+    pub fn with_budget(data: &'a [u8], ptr_budget: usize) -> Self {
         Self {
             data,
             offset: 0,
-            steps_left: Some(steps_left),
+            ptr_budget,
         }
     }
 
-    /// Takes one step, for a label or a pointer, failing once no steps are left
-    pub fn take_step(&self) -> crate::Result<()> {
-        if let Some(steps_left) = self.steps_left {
-            let remaining = steps_left.get();
-            if remaining == 0 {
-                return Err(crate::SimpleDnsError::NameDecodeLimitExceeded);
-            }
-            steps_left.set(remaining - 1);
-        }
+    /// Returns how many compression pointers can still be followed
+    pub fn budget(&self) -> usize {
+        self.ptr_budget
+    }
 
-        Ok(())
+    /// Sets how many compression pointers can still be followed
+    pub fn set_budget(&mut self, ptr_budget: usize) {
+        self.ptr_budget = ptr_budget
     }
 
     /// Returns `true` if there are more bytes remaining to read.
@@ -74,7 +70,7 @@ impl<'a, 'b> BytesBuffer<'a, 'b> {
         Ok(Self {
             data: self.data,
             offset: position,
-            steps_left: self.steps_left,
+            ptr_budget: self.ptr_budget,
         })
     }
 
@@ -89,7 +85,7 @@ impl<'a, 'b> BytesBuffer<'a, 'b> {
         let buffer = Self {
             data: &self.data[..self.offset + offset],
             offset: self.offset,
-            steps_left: self.steps_left,
+            ptr_budget: self.ptr_budget,
         };
         self.offset += offset;
 
@@ -184,7 +180,7 @@ impl<'a, 'b> BytesBuffer<'a, 'b> {
     }
 }
 
-impl<'a> From<&'a [u8]> for BytesBuffer<'a, '_> {
+impl<'a> From<&'a [u8]> for BytesBuffer<'a> {
     fn from(value: &'a [u8]) -> Self {
         Self::new(value)
     }
@@ -357,28 +353,5 @@ mod tests {
     pub fn test_get_u8_returns_error_when_no_bytes_remaining() {
         let mut buffer = BytesBuffer::new(&[]);
         assert!(buffer.get_u8().is_err());
-    }
-
-    #[test]
-    pub fn test_take_step_without_limit_never_fails() {
-        let buffer = BytesBuffer::new(&[]);
-        for _ in 0..1000 {
-            assert!(buffer.take_step().is_ok());
-        }
-    }
-
-    #[test]
-    pub fn test_take_step_limit_is_shared_by_derived_buffers() {
-        let steps_left = Cell::new(3);
-        let mut buffer = BytesBuffer::with_step_limit(&[1, 2, 3, 4], &steps_left);
-        buffer.advance(3).unwrap();
-
-        buffer.take_step().unwrap();
-        buffer.new_at(0).unwrap().take_step().unwrap();
-        let mut sub_buffer = buffer.clone();
-        sub_buffer.new_limited_to(1).unwrap().take_step().unwrap();
-
-        assert_eq!(0, steps_left.get());
-        assert!(buffer.take_step().is_err());
     }
 }

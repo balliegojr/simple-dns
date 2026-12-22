@@ -182,16 +182,17 @@ fn build_bytes_vec_after_parsing_compressed_have_correct_length() {
 
 #[test]
 fn parse_rejects_packets_following_too_many_pointers() {
-    // The first rdata holds a chain of 4000 pointers to a one label name, and every later owner
-    // points at the top of the chain
+    // The first rdata holds a chain of 100 entries, each one label and a pointer to the previous
+    // entry, and every later 16 bytes record has an owner that follows the whole chain
     let mut bytes = vec![0u8; 12];
     bytes[2] = 0x80;
     bytes.extend_from_slice(&[0, 0, 99, 0, 1, 0, 0, 0, 60, 0, 0]);
     let rdata_start = bytes.len();
     bytes.extend_from_slice(&[1, b'a', 0]);
     let mut top = rdata_start;
-    for _ in 0..4000 {
+    for _ in 0..100 {
         let cell = bytes.len();
+        bytes.extend_from_slice(&[1, b'a']);
         bytes.extend_from_slice(&(0xC000 | top as u16).to_be_bytes());
         top = cell;
     }
@@ -206,39 +207,6 @@ fn parse_rejects_packets_following_too_many_pointers() {
     }
     bytes[6..8].copy_from_slice(&records.to_be_bytes());
 
-    assert!(matches!(
-        Packet::parse(&bytes),
-        Err(SimpleDnsError::NameDecodeLimitExceeded)
-    ));
-}
-
-#[test]
-fn parse_rejects_packets_decoding_too_many_labels() {
-    // Each name is a pointer to one 120 labels name, so a 16 bytes MINFO record decodes 360 labels
-    let long_name = "a.".repeat(120);
-    let name = Name::new(&long_name).unwrap();
-
-    let mut packet = Packet::new_reply(0);
-    packet.questions.push(simple_dns::Question::new(
-        name.clone(),
-        QTYPE::TYPE(TYPE::MINFO),
-        QCLASS::CLASS(CLASS::IN),
-        false,
-    ));
-    for _ in 0..4000 {
-        packet.answers.push(ResourceRecord::new(
-            name.clone(),
-            CLASS::IN,
-            30,
-            RData::MINFO(simple_dns::rdata::MINFO {
-                rmailbox: name.clone(),
-                emailbox: name.clone(),
-            }),
-        ));
-    }
-
-    let bytes = packet.build_bytes_vec_compressed().unwrap();
-    assert!(bytes.len() <= u16::MAX as usize);
     assert!(matches!(
         Packet::parse(&bytes),
         Err(SimpleDnsError::NameDecodeLimitExceeded)
@@ -268,8 +236,8 @@ fn parse_large_compressed_packet() {
 }
 
 #[test]
-fn parse_ip6_arpa_cnames_close_to_the_name_decode_limit() {
-    // Consecutive 34 labels names share most labels, so the packet takes about 3.1 steps per byte
+fn parse_ip6_arpa_cnames() {
+    // Consecutive 34 labels names share most labels, so the packet is densely compressed
     fn reverse_name(address: u32) -> String {
         let mut nibbles: Vec<String> = format!("{address:032x}")
             .chars()
@@ -299,29 +267,35 @@ fn parse_ip6_arpa_cnames_close_to_the_name_decode_limit() {
 }
 
 #[test]
-fn parse_with_name_step_limit_applies_the_given_limit() {
-    // 4 labels for the question, then 1 pointer and 4 labels for each of the 3 owners
-    let name = Name::new("host.service.example.com").unwrap();
+fn parse_with_pointer_budget_applies_the_given_limit() {
+    // Each name adds one label to the previous one, so it is compressed to that label and a
+    // pointer to the previous name. Parsing them takes 0, 1, 2, 3 and 4 jumps.
+    // The 2 repeats of the last name are a single pointer to it, a chain of 5 jumps each.
+    let names = [
+        "local",
+        "a.local",
+        "b.a.local",
+        "c.b.a.local",
+        "d.c.b.a.local",
+        "d.c.b.a.local",
+        "d.c.b.a.local",
+    ];
     let mut packet = Packet::new_reply(0);
-    packet.questions.push(simple_dns::Question::new(
-        name.clone(),
-        QTYPE::TYPE(TYPE::A),
-        QCLASS::CLASS(CLASS::IN),
-        false,
-    ));
-    for i in 0..3u32 {
-        packet.answers.push(ResourceRecord::new(
-            name.clone(),
-            CLASS::IN,
-            30,
-            RData::A(A { address: i }),
+    for name in names {
+        packet.questions.push(simple_dns::Question::new(
+            Name::new(name).unwrap(),
+            QTYPE::TYPE(TYPE::A),
+            QCLASS::CLASS(CLASS::IN),
+            false,
         ));
     }
     let bytes = packet.build_bytes_vec_compressed().unwrap();
 
-    assert!(Packet::parse_with_name_step_limit(&bytes, 19).is_ok());
+    // 0 + 1 + 2 + 3 + 4 + 5 + 5 jumps
     assert!(matches!(
-        Packet::parse_with_name_step_limit(&bytes, 18),
+        Packet::parse_with_pointer_budget(&bytes, 19),
         Err(SimpleDnsError::NameDecodeLimitExceeded)
     ));
+    assert!(Packet::parse_with_pointer_budget(&bytes, 20).is_ok());
+    assert!(Packet::parse_with_pointer_budget(&bytes, 21).is_ok());
 }
