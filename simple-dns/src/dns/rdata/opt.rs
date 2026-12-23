@@ -10,8 +10,8 @@ use crate::{
 use super::RR;
 
 pub mod masks {
-    pub const RCODE_MASK: u32 = 0b0000_0000_0000_0000_0000_0000_1111_1111;
-    pub const VERSION_MASK: u32 = 0b0000_0000_0000_0000_1111_1111_0000_0000;
+    pub const RCODE_MASK: u32 = 0b1111_1111_0000_0000_0000_0000_0000_0000;
+    pub const VERSION_MASK: u32 = 0b0000_0000_1111_1111_0000_0000_0000_0000;
 }
 
 /// OPT is a pseudo-rr used to carry control information  
@@ -88,13 +88,14 @@ impl<'a> WireFormat<'a> for OPT<'a> {
 
 impl OPT<'_> {
     pub(crate) fn extract_rcode_from_ttl(ttl: u32, header: &Header) -> RCODE {
-        let mut rcode = (ttl & masks::RCODE_MASK) << 4;
+        let mut rcode = ((ttl & masks::RCODE_MASK) >> masks::RCODE_MASK.trailing_zeros()) << 4;
         rcode |= header.response_code as u32;
         RCODE::from(rcode as u16)
     }
 
     pub(crate) fn encode_ttl(&self, header: &Header) -> u32 {
-        let mut ttl: u32 = (header.response_code as u32 & masks::RCODE_MASK) >> 4;
+        let extended_rcode = ((header.response_code as u32) >> 4) & 0xFF;
+        let mut ttl = extended_rcode << masks::RCODE_MASK.trailing_zeros();
         ttl |= (self.version as u32) << masks::VERSION_MASK.trailing_zeros();
         ttl
     }
@@ -220,5 +221,57 @@ mod tests {
         let opt_code = opt.opt_codes.pop().unwrap();
         assert_eq!(1, opt_code.code);
         assert_eq!(vec![255, 255], *opt_code.data);
+    }
+
+    #[test]
+    fn opt_ttl_matches_rfc6891_wire_layout() {
+        let mut header = Header::new_reply(1, crate::OPCODE::StandardQuery);
+        header.response_code = RCODE::BADVERS;
+
+        let opt = OPT {
+            udp_packet_size: 4096,
+            version: 2,
+            opt_codes: Vec::new(),
+        };
+
+        // RFC 6891 Section 6.1.3:
+        // Byte 0: EXTENDED-RCODE (0x01 for BADVERS = 16)
+        // Byte 1: VERSION (0x02)
+        // Bytes 2..4: DO + Z (0x0000)
+        assert_eq!(0x0102_0000, opt.encode_ttl(&header));
+
+        let opt_rr = ResourceRecord {
+            ttl: opt.encode_ttl(&header),
+            name: Name::new_unchecked("."),
+            class: crate::CLASS::IN,
+            cache_flush: false,
+            rdata: RData::OPT(opt),
+        };
+        let mut data = Vec::new();
+        opt_rr.write_to(&mut data).unwrap();
+        // Root name (1) + TYPE (2) + CLASS/UDP size (2) + TTL (4) + RDLENGTH (2)
+        assert_eq!(&[0x01, 0x02, 0x00, 0x00], &data[5..9]);
+    }
+
+    #[test]
+    fn parse_opt_with_do_bit_and_extended_rcode() {
+        // Root (0x00), TYPE=OPT (41), UDP size=4096 (0x1000),
+        // TTL: EXTENDED-RCODE=1 (BADVERS), VERSION=0, DO=1 (0x8000), RDLENGTH=0
+        let wire = [
+            0x00, 0x00, 0x29, 0x10, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00,
+        ];
+
+        let rr = ResourceRecord::parse(&mut wire[..].into()).expect("failed to parse");
+        assert_eq!(0x0100_8000, rr.ttl);
+
+        let opt = match rr.rdata {
+            RData::OPT(opt) => opt,
+            _ => unreachable!(),
+        };
+        assert_eq!(4096, opt.udp_packet_size);
+        assert_eq!(0, opt.version);
+
+        let header = Header::new_reply(1, crate::OPCODE::StandardQuery);
+        assert_eq!(RCODE::BADVERS, OPT::extract_rcode_from_ttl(rr.ttl, &header));
     }
 }
