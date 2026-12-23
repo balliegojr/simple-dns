@@ -155,10 +155,10 @@ impl<'a> TXT<'a> {
             Err(err) => return Err(crate::SimpleDnsError::InvalidUtf8String(err)),
         };
 
-        let parts = full_string.split(|c| (c as u8) == b';');
+        let parts = full_string.split(';');
 
         for part in parts {
-            let key_value = part.splitn(2, |c| (c as u8) == b'=').collect::<Vec<&str>>();
+            let key_value = part.splitn(2, '=').collect::<Vec<&str>>();
 
             let key = key_value[0];
 
@@ -375,6 +375,20 @@ mod tests {
         let attributes = txt.long_attributes()?;
 
         assert_eq!(Some(big_value.to_owned()), attributes["bar"]);
+
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn long_attributes_preserves_multibyte_utf8() -> Result<(), Box<dyn Error>> {
+        // U+043B ('л') and U+043D ('н') have low bytes 0x3B (';') and 0x3D ('=').
+        let txt: TXT = "note=луна;имян=Иван".try_into()?;
+        let attributes = txt.long_attributes()?;
+
+        assert_eq!(2, attributes.len());
+        assert_eq!(Some("луна".to_owned()), attributes["note"]);
+        assert_eq!(Some("Иван".to_owned()), attributes["имян"]);
 
         Ok(())
     }
