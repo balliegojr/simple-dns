@@ -50,7 +50,7 @@ impl RR for IPSECKEY<'_> {
 }
 
 impl<'a> WireFormat<'a> for IPSECKEY<'a> {
-    const MINIMUM_LEN: usize = 5;
+    const MINIMUM_LEN: usize = 3;
 
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
@@ -136,8 +136,10 @@ mod tests {
 
         let mut data = Vec::new();
         ipseckey.write_to(&mut data).unwrap();
+        assert_eq!(data.len(), ipseckey.len());
 
         let ipseckey = IPSECKEY::parse(&mut (&data[..]).into()).unwrap();
+        assert_eq!(data.len(), ipseckey.len());
         assert_eq!(ipseckey.precedence, 10);
         assert_eq!(ipseckey.algorithm, 2);
         assert_eq!(
@@ -148,12 +150,56 @@ mod tests {
     }
 
     #[test]
+    fn ipseckey_len_matches_wire_format_for_all_gateways() {
+        use crate::{rdata::RData, ResourceRecord, CLASS};
+
+        let gateways = [
+            Gateway::None,
+            Gateway::IPv4(Ipv4Addr::new(192, 0, 2, 38)),
+            Gateway::IPv6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+            Gateway::Domain(Name::new("gateway.example.com.").unwrap()),
+        ];
+
+        for gateway in gateways {
+            let ipseckey = IPSECKEY {
+                precedence: 10,
+                algorithm: 2,
+                gateway,
+                public_key: Cow::Borrowed(b"\x01\x02\x03\x04"),
+            };
+
+            let mut rdata_bytes = Vec::new();
+            ipseckey.write_to(&mut rdata_bytes).unwrap();
+            assert_eq!(rdata_bytes.len(), ipseckey.len());
+
+            let rr = ResourceRecord::new(
+                Name::new("host.example.com.").unwrap(),
+                CLASS::IN,
+                60,
+                RData::IPSECKEY(ipseckey.clone()),
+            );
+            let mut rr_bytes = Vec::new();
+            rr.write_to(&mut rr_bytes).unwrap();
+            assert_eq!(rr_bytes.len(), rr.len());
+
+            let parsed = ResourceRecord::parse(&mut (&rr_bytes[..]).into()).unwrap();
+            assert_eq!(rr, parsed);
+        }
+    }
+
+    #[test]
     #[cfg(feature = "std")]
     fn parse_sample() -> Result<(), Box<dyn std::error::Error>> {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/IPSECKEY.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
+        let sample_rr = ResourceRecord::parse(&mut (&sample_file[..]).into())?;
+        let mut written = Vec::new();
+        sample_rr.write_to(&mut written)?;
+        assert_eq!(sample_file, written);
+        assert_eq!(sample_file.len(), sample_rr.len());
+
+        let sample_rdata = match sample_rr.rdata {
             RData::IPSECKEY(rdata) => rdata,
             _ => unreachable!(),
         };
