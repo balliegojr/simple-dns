@@ -2,8 +2,8 @@ use super::RR;
 use crate::{
     bytes_buffer::BytesBuffer,
     dns::WireFormat,
-    lib::{Cow, Ipv4Addr, Ipv6Addr},
     lib::Write,
+    lib::{Cow, Ipv4Addr, Ipv6Addr},
     Name,
 };
 
