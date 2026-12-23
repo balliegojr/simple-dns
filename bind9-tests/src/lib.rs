@@ -2,6 +2,10 @@
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 #![allow(clippy::all)]
+// The bindings for dns_message_t include bitfields and an enum with a sentinel that bindgen
+// declares with a type too small for it
+#![allow(unnecessary_transmutes)]
+#![allow(overflowing_literals)]
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
@@ -114,6 +118,10 @@ unsafe fn buffer_init(buffer: &mut [u8]) -> isc_buffer_t {
     b
 }
 
+#[cfg(test)]
+mod message;
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod rr_tests;
 

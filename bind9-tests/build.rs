@@ -32,7 +32,10 @@ fn main() {
         .clang_arg("-Dconstexpr=static const")
         // Only generate what the tests use, bindgen can't represent every item in bind9 headers
         .allowlist_function("dns_(rdata|rdatacallbacks|compress)_.*|isc__mem_create|isc_lex_.*")
-        .allowlist_type("dns_decompress_.*")
+        .allowlist_function("dns_message_(create|detach|parse|getopt|setopt)")
+        .allowlist_function("dns_message_(ednsinit|ednsaddopt|renderbegin|renderend)")
+        .allowlist_function("dns_rdataset_(first|current)")
+        .allowlist_type("dns_decompress_.*|dns_message_t|dns_message_intent_t|dns_ednsopt_t")
         .allowlist_var("dns_rootname|ISC_BUFFER_MAGIC")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()

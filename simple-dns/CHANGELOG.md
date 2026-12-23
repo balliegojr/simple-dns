@@ -1,6 +1,11 @@
 # Unreleased
 
 ### Fix
+- The OPT TTL follows the RFC 6891 layout: the extended RCODE is in the top byte and the EDNS
+  version in the second one. Before, a DO bit was read as version 128, the extended RCODE of a
+  packet such as BADVERS was lost, and written packets were not understood by other
+  implementations [#99]
+- The DO bit and the other EDNS flags of a parsed packet are kept when it is written again [#99]
 - Parsing a question with an unknown QTYPE no longer fails, the value is kept as
   `QTYPE::TYPE(TYPE::Unknown(_))` [#94]
 - `Packet::parse` returns `SimpleDnsError::NameDecodeLimitExceeded` when the names of a packet
@@ -10,6 +15,7 @@
   or with more than 128 pointers in total, fails with `SimpleDnsError::InvalidDnsPacket` [#87]
 
 ### Added
+- `OPT::flags`, `OPT::dnssec_ok` and `OPT::set_dnssec_ok`
 - `SimpleDnsError::NameDecodeLimitExceeded`
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
   without a copy and without the UTF-8 conversion of `Display`
@@ -17,6 +23,8 @@
   pointers than `Packet::parse` applies
 
 ### Breaking
+- `OPT` has a new field, `flags`, which must be given when building one
+- The values of `rdata::OPT` wire masks `RCODE_MASK` and `VERSION_MASK` changed, if used directly
 - Removed `SimpleDnsError::InvalidQType`, which is no longer returned since unknown
   QTYPE values are accepted
 
