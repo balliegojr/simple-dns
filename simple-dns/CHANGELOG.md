@@ -2,7 +2,7 @@
 
 ### Fix
 - An OPCODE or RCODE without a variant of its own is kept when a packet is written again. Before,
-  OPCODE 3 was written as 6 and RCODE 11 as FormatError
+  OPCODE 3 was written as 6 and RCODE 11 as FormatError [#102]
 - The OPT TTL follows the RFC 6891 layout: the extended RCODE is in the top byte and the EDNS
   version in the second one. Before, a DO bit was read as version 128, the extended RCODE of a
   packet such as BADVERS was lost, and written packets were not understood by other
