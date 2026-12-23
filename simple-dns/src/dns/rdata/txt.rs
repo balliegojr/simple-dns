@@ -79,11 +79,7 @@ impl<'a> TXT<'a> {
     /// The optional `value` may contain arbitrary binary bytes, as long as the combined
     /// `key=value` fits within a 255-byte [`CharacterString`].
     pub fn add_attribute(&mut self, key: &str, value: Option<&[u8]>) -> crate::Result<()> {
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|b| (0x20..=0x7E).contains(&b) && b != b'=')
-        {
+        if key.is_empty() || !key.bytes().all(|b| (0x20..=0x7E).contains(&b) && b != b'=') {
             return Err(crate::SimpleDnsError::InvalidCharacterString);
         }
 

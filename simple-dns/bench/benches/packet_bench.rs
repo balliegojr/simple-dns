@@ -1,5 +1,5 @@
-use criterion::{criterion_group, criterion_main, Criterion};
-use simple_dns::{Name, Packet, Question, CLASS, TYPE};
+use criterion::{Criterion, criterion_group, criterion_main};
+use simple_dns::{CLASS, Name, Packet, Question, TYPE};
 
 const DOMAINS: [&str; 4] = [
     "domain.local",

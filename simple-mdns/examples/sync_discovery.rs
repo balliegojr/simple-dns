@@ -8,9 +8,7 @@
 
 use std::sync::mpsc;
 
-use simple_mdns::{
-    sync_discovery::ServiceDiscovery, InstanceInformation, NetworkScope,
-};
+use simple_mdns::{sync_discovery::ServiceDiscovery, InstanceInformation, NetworkScope};
 
 fn main() {
     stderrlog::new().verbosity(2).init().ok();

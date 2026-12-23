@@ -361,7 +361,8 @@ fn svcb_bind9_compatible() {
         .with_param(SVCParam::Unknown(
             667,
             (&[0x68, 0x65, 0x6c, 0x6c, 0x6f, 0xd2, 0x71, 0x6f, 0x6f]).into(),
-        )).with_param(SVCParam::Ech((&[211, 77, 52]).into()));
+        ))
+        .with_param(SVCParam::Ech((&[211, 77, 52]).into()));
 
     check_bind9!(SVCB, rdata, text);
 }
