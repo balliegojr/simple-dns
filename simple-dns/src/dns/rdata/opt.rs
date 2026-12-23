@@ -12,6 +12,9 @@ use super::RR;
 pub mod masks {
     pub const RCODE_MASK: u32 = 0b1111_1111_0000_0000_0000_0000_0000_0000;
     pub const VERSION_MASK: u32 = 0b0000_0000_1111_1111_0000_0000_0000_0000;
+    pub const FLAGS_MASK: u32 = 0b0000_0000_0000_0000_1111_1111_1111_1111;
+    /// DNSSEC OK (DO) bit of the [OPT flags](super::OPT::flags), see RFC 3225
+    pub const DNSSEC_OK: u16 = 0b1000_0000_0000_0000;
 }
 
 /// OPT is a pseudo-rr used to carry control information  
@@ -29,6 +32,10 @@ pub struct OPT<'a> {
 
     /// EDNS version supported by the responder
     pub version: u8,
+
+    /// The 16 bits of EDNS flags: the DO bit followed by the Z bits.
+    /// Unassigned bits are kept as they were received
+    pub flags: u16,
 }
 
 impl RR for OPT<'_> {
@@ -50,6 +57,8 @@ impl<'a> WireFormat<'a> for OPT<'a> {
         let ttl = data.get_u32()?;
         let version = ((ttl & masks::VERSION_MASK) >> masks::VERSION_MASK.trailing_zeros()) as u8;
 
+        let flags = (ttl & masks::FLAGS_MASK) as u16;
+
         data.advance(2)?;
 
         let mut opt_codes = Vec::new();
@@ -68,6 +77,7 @@ impl<'a> WireFormat<'a> for OPT<'a> {
             opt_codes,
             udp_packet_size,
             version,
+            flags,
         })
     }
 
@@ -97,14 +107,31 @@ impl OPT<'_> {
         let extended_rcode = ((header.response_code as u32) >> 4) & 0xFF;
         let mut ttl = extended_rcode << masks::RCODE_MASK.trailing_zeros();
         ttl |= (self.version as u32) << masks::VERSION_MASK.trailing_zeros();
+        ttl |= u32::from(self.flags);
         ttl
     }
+
+    /// Returns true if the DNSSEC OK (DO) bit is set
+    pub fn dnssec_ok(&self) -> bool {
+        self.flags & masks::DNSSEC_OK != 0
+    }
+
+    /// Sets or clears the DNSSEC OK (DO) bit, the other flags are not changed
+    pub fn set_dnssec_ok(&mut self, dnssec_ok: bool) {
+        if dnssec_ok {
+            self.flags |= masks::DNSSEC_OK;
+        } else {
+            self.flags &= !masks::DNSSEC_OK;
+        }
+    }
+
     /// Transforms the inner data into its owned type
     pub fn into_owned<'b>(self) -> OPT<'b> {
         OPT {
             // length: self.length,
             udp_packet_size: self.udp_packet_size,
             version: self.version,
+            flags: self.flags,
             opt_codes: self.opt_codes.into_iter().map(|o| o.into_owned()).collect(),
         }
     }
@@ -137,48 +164,53 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn parse_and_write_opt_empty() {
-        let header = Header::new_reply(1, crate::OPCODE::StandardQuery);
-
-        let opt = OPT {
-            udp_packet_size: 500,
-            version: 2,
-            opt_codes: Vec::new(),
-        };
-        let opt_rr = ResourceRecord {
-            ttl: opt.encode_ttl(&header),
-            name: Name::new_unchecked("."),
-            class: crate::CLASS::IN,
-            cache_flush: false,
-            rdata: RData::OPT(opt),
-        };
-
-        let mut data = Vec::new();
-        assert!(opt_rr.write_to(&mut data).is_ok());
-
-        let opt = match ResourceRecord::parse(&mut data[..].into())
-            .expect("failed to parse")
-            .rdata
-        {
-            RData::OPT(rdata) => rdata,
+    fn parse_opt(wire: &[u8]) -> (ResourceRecord<'_>, OPT<'_>) {
+        let rr = ResourceRecord::parse(&mut wire.into()).expect("failed to parse");
+        let opt = match &rr.rdata {
+            RData::OPT(opt) => opt.clone(),
             _ => unreachable!(),
         };
+        (rr, opt)
+    }
 
-        assert_eq!(data.len(), opt_rr.len());
+    fn write_opt(opt: OPT<'_>, response_code: RCODE) -> Vec<u8> {
+        let mut header = Header::new_reply(1, crate::OPCODE::StandardQuery);
+        header.response_code = response_code;
+        header.opt = Some(opt);
+
+        let mut data = Vec::new();
+        let rr = header.opt_rr().unwrap();
+        rr.write_to(&mut data).unwrap();
+        assert_eq!(data.len(), rr.len());
+        data
+    }
+
+    #[test]
+    fn parse_and_write_opt_empty() {
+        // Root name, TYPE=41, UDP size=500, EXTENDED-RCODE=1, VERSION=2, no flags, RDLENGTH=0
+        let wire = b"\x00\x00\x29\x01\xf4\x01\x02\x00\x00\x00\x00";
+
+        let (rr, opt) = parse_opt(wire);
         assert_eq!(500, opt.udp_packet_size);
         assert_eq!(2, opt.version);
+        assert_eq!(0, opt.flags);
+        assert!(!opt.dnssec_ok());
         assert!(opt.opt_codes.is_empty());
+
+        let header = Header::new_reply(1, crate::OPCODE::StandardQuery);
+        assert_eq!(RCODE::BADVERS, OPT::extract_rcode_from_ttl(rr.ttl, &header));
+        assert_eq!(&wire[..], &write_opt(opt, RCODE::BADVERS)[..]);
     }
 
     #[test]
     fn parse_and_write_opt() {
-        let header = Header::new_reply(1, crate::OPCODE::StandardQuery);
+        // UDP size=500, VERSION=2, RDLENGTH=13, options 1 (2 bytes) and 2 (3 bytes)
+        let wire = b"\x00\x00\x29\x01\xf4\x00\x02\x00\x00\x00\x0d\
+                     \x00\x01\x00\x02\xff\xff\x00\x02\x00\x03\xff\xff\xff";
 
-        let opt = OPT {
-            udp_packet_size: 500,
-            version: 2,
-            opt_codes: vec![
+        let (_, opt) = parse_opt(wire);
+        assert_eq!(
+            vec![
                 OPTCode {
                     code: 1,
                     data: Cow::Owned(vec![255, 255]),
@@ -188,39 +220,31 @@ mod tests {
                     data: Cow::Owned(vec![255, 255, 255]),
                 },
             ],
-        };
+            opt.opt_codes
+        );
+        assert_eq!(&wire[..], &write_opt(opt, RCODE::NoError)[..]);
+    }
 
-        let opt_rr = ResourceRecord {
-            ttl: opt.encode_ttl(&header),
-            name: Name::new_unchecked("."),
-            class: crate::CLASS::IN,
-            cache_flush: false,
-            rdata: RData::OPT(opt),
-        };
+    #[test]
+    fn parse_and_write_opt_flags() {
+        // VERSION=0, DO=1 and the lowest Z bit set
+        let wire = b"\x00\x00\x29\x10\x00\x00\x00\x80\x01\x00\x00";
 
-        let mut data = Vec::new();
-        assert!(opt_rr.write_to(&mut data).is_ok());
+        let (_, opt) = parse_opt(wire);
+        assert_eq!(0, opt.version);
+        assert_eq!(0x8001, opt.flags);
+        assert!(opt.dnssec_ok());
+        assert_eq!(&wire[..], &write_opt(opt.into_owned(), RCODE::NoError)[..]);
+    }
 
-        let mut opt = match ResourceRecord::parse(&mut data[..].into())
-            .expect("failed to parse")
-            .rdata
-        {
-            RData::OPT(rdata) => rdata,
-            _ => unreachable!(),
-        };
+    #[test]
+    fn set_dnssec_ok_keeps_other_flags() {
+        let (_, mut opt) = parse_opt(b"\x00\x00\x29\x10\x00\x00\x00\x00\x01\x00\x00");
 
-        assert_eq!(data.len(), opt_rr.len());
-        assert_eq!(500, opt.udp_packet_size);
-        assert_eq!(2, opt.version);
-        assert_eq!(2, opt.opt_codes.len());
-
-        let opt_code = opt.opt_codes.pop().unwrap();
-        assert_eq!(2, opt_code.code);
-        assert_eq!(vec![255, 255, 255], *opt_code.data);
-
-        let opt_code = opt.opt_codes.pop().unwrap();
-        assert_eq!(1, opt_code.code);
-        assert_eq!(vec![255, 255], *opt_code.data);
+        opt.set_dnssec_ok(true);
+        assert_eq!(0x8001, opt.flags);
+        opt.set_dnssec_ok(false);
+        assert_eq!(0x0001, opt.flags);
     }
 
     #[test]
@@ -231,6 +255,7 @@ mod tests {
         let opt = OPT {
             udp_packet_size: 4096,
             version: 2,
+            flags: 0,
             opt_codes: Vec::new(),
         };
 
@@ -270,6 +295,7 @@ mod tests {
         };
         assert_eq!(4096, opt.udp_packet_size);
         assert_eq!(0, opt.version);
+        assert!(opt.dnssec_ok());
 
         let header = Header::new_reply(1, crate::OPCODE::StandardQuery);
         assert_eq!(RCODE::BADVERS, OPT::extract_rcode_from_ttl(rr.ttl, &header));

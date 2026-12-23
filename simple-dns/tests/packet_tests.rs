@@ -120,6 +120,7 @@ fn parse_edns_packet() {
         opt_codes: Default::default(),
         udp_packet_size: 500,
         version: 3,
+        flags: 0,
     });
 
     let buffer = packet.build_bytes_vec().expect("Failed to write packet");
@@ -128,6 +129,26 @@ fn parse_edns_packet() {
     assert_eq!(500, packet.opt().map(|opt| opt.udp_packet_size).unwrap());
     assert_eq!(RCODE::BADVERS, packet.rcode());
     assert_eq!(3, packet.opt().map(|opt| opt.version).unwrap());
+}
+
+#[test]
+fn edns_flags_survive_parse_and_write() {
+    // Reply with a single OPT record (RFC 6891 section 6.1):
+    // root name, TYPE=41, UDP size=4096, EXTENDED-RCODE=1 (BADVERS), VERSION=0,
+    // DO=1 and another flag bit set, RDLENGTH=0
+    let bytes = [
+        0x00, 0x01, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x29,
+        0x10, 0x00, 0x01, 0x00, 0x80, 0x01, 0x00, 0x00,
+    ];
+
+    let packet = Packet::parse(&bytes[..]).expect("Failed to parse packet");
+    assert_eq!(RCODE::BADVERS, packet.rcode());
+
+    assert_eq!(&bytes[..], &packet.build_bytes_vec().unwrap()[..]);
+    assert_eq!(
+        &bytes[..],
+        &packet.build_bytes_vec_compressed().unwrap()[..]
+    );
 }
 
 #[test]
