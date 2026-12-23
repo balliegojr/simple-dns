@@ -202,17 +202,17 @@ impl From<QCLASS> for u16 {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum OPCODE {
     /// Normal query
-    StandardQuery = 0,
+    StandardQuery,
     /// Inverse query (query a name by IP)
-    InverseQuery = 1,
+    InverseQuery,
     /// Server status request
-    ServerStatusRequest = 2,
+    ServerStatusRequest,
     /// Notify query
-    Notify = 4,
+    Notify,
     /// Update query [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
-    Update = 5,
-    /// Reserved opcode for future use
-    Reserved,
+    Update,
+    /// An opcode without a variant of its own, keeps the value found in the packet
+    Unknown(u16),
 }
 
 impl From<u16> for OPCODE {
@@ -223,7 +223,20 @@ impl From<u16> for OPCODE {
             2 => OPCODE::ServerStatusRequest,
             4 => OPCODE::Notify,
             5 => OPCODE::Update,
-            _ => OPCODE::Reserved,
+            v => OPCODE::Unknown(v),
+        }
+    }
+}
+
+impl From<OPCODE> for u16 {
+    fn from(val: OPCODE) -> Self {
+        match val {
+            OPCODE::StandardQuery => 0,
+            OPCODE::InverseQuery => 1,
+            OPCODE::ServerStatusRequest => 2,
+            OPCODE::Notify => 4,
+            OPCODE::Update => 5,
+            OPCODE::Unknown(v) => v,
         }
     }
 }
@@ -234,41 +247,41 @@ impl From<u16> for OPCODE {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum RCODE {
     /// No error condition
-    NoError = 0,
+    NoError,
     /// Format error - The name server was unable to interpret the query.
-    FormatError = 1,
+    FormatError,
     /// Server failure - The name server was unable to process this query due to a problem with the name server.
-    ServerFailure = 2,
+    ServerFailure,
     /// Name Error - Meaningful only for responses from an authoritative name server,  
     /// this code signifies that the domain name referenced in the query does not exist.
-    NameError = 3,
+    NameError,
     /// Not Implemented - The name server does not support the requested kind of query.
-    NotImplemented = 4,
+    NotImplemented,
     /// Refused - The name server refuses to perform the specified operation for policy reasons.  
     /// For example, a name server may not wish to provide the information to the particular requester,   
     /// or a name server may not wish to perform a particular operation (e.g., zone transfer) for particular data.
-    Refused = 5,
+    Refused,
     /// Some name that ought not to exist, does exist.
     /// [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
-    YXDOMAIN = 6,
+    YXDOMAIN,
     /// Some RRset that ought not to exist, does exist.
     /// [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
-    YXRRSET = 7,
+    YXRRSET,
     /// Some RRset that ought to exist, does not exist.
     /// [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
-    NXRRSET = 8,
+    NXRRSET,
     /// The server is not authoritative for the zone named in the Zone Section.
     /// [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
-    NOTAUTH = 9,
+    NOTAUTH,
     /// A name used in the Prerequisite or Update Section is not within the zone denoted by the Zone Section.
     /// [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
-    NOTZONE = 10,
+    NOTZONE,
     /// EDNS Version not supported by the responder
     /// [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)
-    BADVERS = 16,
+    BADVERS,
 
-    /// Reserved for future use.
-    Reserved,
+    /// A response code without a variant of its own, keeps the value found in the packet
+    Unknown(u16),
 }
 
 impl From<u16> for RCODE {
@@ -287,7 +300,28 @@ impl From<u16> for RCODE {
             9 => NOTAUTH,
             10 => NOTZONE,
             16 => BADVERS,
-            _ => RCODE::Reserved,
+            v => Unknown(v),
+        }
+    }
+}
+
+impl From<RCODE> for u16 {
+    fn from(val: RCODE) -> Self {
+        use RCODE::*;
+        match val {
+            NoError => 0,
+            FormatError => 1,
+            ServerFailure => 2,
+            NameError => 3,
+            NotImplemented => 4,
+            Refused => 5,
+            YXDOMAIN => 6,
+            YXRRSET => 7,
+            NXRRSET => 8,
+            NOTAUTH => 9,
+            NOTZONE => 10,
+            BADVERS => 16,
+            Unknown(v) => v,
         }
     }
 }

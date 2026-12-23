@@ -1,6 +1,8 @@
 # Unreleased
 
 ### Fix
+- An OPCODE or RCODE without a variant of its own is kept when a packet is written again. Before,
+  OPCODE 3 was written as 6 and RCODE 11 as FormatError
 - The OPT TTL follows the RFC 6891 layout: the extended RCODE is in the top byte and the EDNS
   version in the second one. Before, a DO bit was read as version 128, the extended RCODE of a
   packet such as BADVERS was lost, and written packets were not understood by other
@@ -23,6 +25,8 @@
   pointers than `Packet::parse` applies
 
 ### Breaking
+- `OPCODE::Reserved` and `RCODE::Reserved` were replaced by `Unknown(u16)`, which keeps the value.
+  These enums can no longer be cast with `as`, use `u16::from` instead
 - `OPT` has a new field, `flags`, which must be given when building one
 - The values of `rdata::OPT` wire masks `RCODE_MASK` and `VERSION_MASK` changed, if used directly
 - Removed `SimpleDnsError::InvalidQType`, which is no longer returned since unknown

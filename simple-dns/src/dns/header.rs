@@ -118,8 +118,9 @@ impl<'a> Header<'a> {
     fn get_flags(&self) -> u16 {
         let mut flags = self.z_flags.bits();
 
-        flags |= (self.opcode as u16) << masks::OPCODE_MASK.trailing_zeros();
-        flags |= self.response_code as u16 & masks::RESPONSE_CODE_MASK;
+        flags |=
+            (u16::from(self.opcode) << masks::OPCODE_MASK.trailing_zeros()) & masks::OPCODE_MASK;
+        flags |= u16::from(self.response_code) & masks::RESPONSE_CODE_MASK;
 
         flags
     }
