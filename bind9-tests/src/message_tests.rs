@@ -9,7 +9,7 @@ fn cases() -> Vec<(RCODE, Edns)> {
         (
             rcode,
             Edns {
-                rcode: rcode as u16,
+                rcode: u16::from(rcode),
                 version,
                 flags,
                 udp_size: 1232,

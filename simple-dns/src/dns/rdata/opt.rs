@@ -99,12 +99,12 @@ impl<'a> WireFormat<'a> for OPT<'a> {
 impl OPT<'_> {
     pub(crate) fn extract_rcode_from_ttl(ttl: u32, header: &Header) -> RCODE {
         let mut rcode = ((ttl & masks::RCODE_MASK) >> masks::RCODE_MASK.trailing_zeros()) << 4;
-        rcode |= header.response_code as u32;
+        rcode |= u32::from(u16::from(header.response_code));
         RCODE::from(rcode as u16)
     }
 
     pub(crate) fn encode_ttl(&self, header: &Header) -> u32 {
-        let extended_rcode = ((header.response_code as u32) >> 4) & 0xFF;
+        let extended_rcode = (u32::from(u16::from(header.response_code)) >> 4) & 0xFF;
         let mut ttl = extended_rcode << masks::RCODE_MASK.trailing_zeros();
         ttl |= (self.version as u32) << masks::VERSION_MASK.trailing_zeros();
         ttl |= u32::from(self.flags);

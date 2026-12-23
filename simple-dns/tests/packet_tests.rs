@@ -320,3 +320,25 @@ fn parse_with_pointer_budget_applies_the_given_limit() {
     assert!(Packet::parse_with_pointer_budget(&bytes, 20).is_ok());
     assert!(Packet::parse_with_pointer_budget(&bytes, 21).is_ok());
 }
+
+#[test]
+fn unassigned_opcode_and_rcode_are_written_back_unchanged() {
+    // ID=1, flags: OPCODE=3, RCODE=11 (both unassigned in RFC 1035), no sections
+    let wire = b"\x00\x01\x18\x0b\x00\x00\x00\x00\x00\x00\x00\x00";
+
+    let packet = Packet::parse(wire).unwrap();
+
+    assert_eq!(&wire[..], &packet.build_bytes_vec().unwrap()[..]);
+}
+
+#[test]
+fn unassigned_extended_rcode_is_written_back_unchanged() {
+    // ID=1, header RCODE=7, one additional record: root name, TYPE=41, UDP size=4096,
+    // EXTENDED-RCODE=1, VERSION=0, no flags, RDLENGTH=0. The full RCODE is 23
+    let wire = b"\x00\x01\x00\x07\x00\x00\x00\x00\x00\x00\x00\x01\
+                 \x00\x00\x29\x10\x00\x01\x00\x00\x00\x00\x00";
+
+    let packet = Packet::parse(wire).unwrap();
+
+    assert_eq!(&wire[..], &packet.build_bytes_vec().unwrap()[..]);
+}
