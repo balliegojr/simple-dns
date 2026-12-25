@@ -260,7 +260,11 @@ impl<'a> WireFormat<'a> for SVCParam<'a> {
             0 => {
                 let mut keys = BTreeSet::new();
                 while data.has_remaining() {
-                    keys.insert(data.get_u16()?);
+                    let key = data.get_u16()?;
+                    if keys.last().is_some_and(|last| key <= *last) {
+                        return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                    }
+                    keys.insert(key);
                 }
                 Ok(SVCParam::Mandatory(keys))
             }
@@ -271,8 +275,9 @@ impl<'a> WireFormat<'a> for SVCParam<'a> {
                 }
                 Ok(SVCParam::Alpn(alpns))
             }
-            2 => Ok(SVCParam::NoDefaultAlpn),
-            3 => Ok(SVCParam::Port(data.get_u16()?)),
+            2 if len == 0 => Ok(SVCParam::NoDefaultAlpn),
+            3 if len == 2 => Ok(SVCParam::Port(data.get_u16()?)),
+            2 | 3 => Err(crate::SimpleDnsError::InvalidDnsPacket),
             4 => {
                 let mut ips = Vec::new();
                 while data.has_remaining() {
@@ -477,5 +482,35 @@ mod tests {
             let svcb2 = SVCB::parse(&mut data[..].into()).unwrap();
             assert_eq!(svcb, &svcb2, "Test {name}");
         }
+    }
+
+    #[test]
+    fn parse_malformed_svcb() {
+        let tests: &[(&str, &[u8])] = &[
+            (
+                "duplicate key in mandatory",
+                b"\x00\x01\x00\x00\x00\x00\x04\x00\x01\x00\x01\x00\x01\x00\x03\x02h2",
+            ),
+            (
+                "mandatory keys out of order",
+                b"\x00\x01\x00\x00\x00\x00\x04\x00\x03\x00\x01\
+                    \x00\x01\x00\x03\x02h2\x00\x03\x00\x02\x00\x35",
+            ),
+            (
+                "no-default-alpn with a value",
+                b"\x00\x01\x00\x00\x01\x00\x03\x02h2\x00\x02\x00\x03abc",
+            ),
+            (
+                "port with trailing octets",
+                b"\x00\x01\x00\x00\x03\x00\x03\x00\x35\x00",
+            ),
+        ];
+
+        let accepted: Vec<_> = tests
+            .iter()
+            .filter(|(_, data)| SVCB::parse(&mut data[..].into()).is_ok())
+            .map(|(name, _)| name)
+            .collect();
+        assert!(accepted.is_empty(), "Accepted: {accepted:?}");
     }
 }

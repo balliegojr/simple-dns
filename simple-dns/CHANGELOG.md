@@ -1,6 +1,10 @@
 # Unreleased
 
 ### Fix
+- Parsing an SVCB or HTTPS record fails with `SimpleDnsError::InvalidDnsPacket` when the
+  `mandatory` keys are not in strictly increasing order, when `no-default-alpn` has a value, or
+  when `port` is not exactly 2 octets, as RFC 9460 requires. Before, the keys were sorted and
+  deduplicated and the extra octets were ignored [#92]
 - An OPCODE or RCODE without a variant of its own is kept when a packet is written again. Before,
   OPCODE 3 was written as 6 and RCODE 11 as FormatError [#102]
 - The OPT TTL follows the RFC 6891 layout: the extended RCODE is in the top byte and the EDNS
