@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     SimpleDnsError,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -37,7 +38,7 @@ impl LOC {
 }
 
 impl<'a> WireParse<'a> for LOC {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -66,7 +67,11 @@ impl<'a> WireParse<'a> for LOC {
 }
 
 impl<'a> WireWrite<'a> for LOC {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         if self.version != 0 {
             return Err(SimpleDnsError::InvalidDnsPacket);
         }
@@ -108,9 +113,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(loc.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(loc
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let loc = LOC::parse(&mut (&data[..]).into());
+        let loc = LOC::parse(&mut (&data[..]).into(), &mut Default::default());
         assert!(loc.is_ok());
         let loc = loc.unwrap();
 
@@ -130,10 +137,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/LOC.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::LOC(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::LOC(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         // 60 09 00.000 N 24 39 00.000 E 10.00m 20.00m ( 2000.00m 20.00m )
         assert_eq!(35, sample_rdata.size);

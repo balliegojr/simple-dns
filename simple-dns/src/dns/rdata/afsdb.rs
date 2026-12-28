@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -29,21 +30,25 @@ impl AFSDB<'_> {
 }
 
 impl<'a> WireParse<'a> for AFSDB<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let subtype = data.get_u16()?;
-        let hostname = Name::parse(data)?;
+        let hostname = Name::parse(data, options)?;
 
         Ok(Self { subtype, hostname })
     }
 }
 
 impl<'a> WireWrite<'a> for AFSDB<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.subtype.to_be_bytes())?;
-        self.hostname.write_to(out)
+        self.hostname.write_to(out, options)
     }
 }
 
@@ -70,9 +75,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(afsdb.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(afsdb
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let afsdb = AFSDB::parse(&mut BytesBuffer::new(&data));
+        let afsdb = AFSDB::parse(&mut BytesBuffer::new(&data), &mut Default::default());
         assert!(afsdb.is_ok());
         let afsdb = afsdb.unwrap();
 
@@ -87,7 +94,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/AFSDB.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut BytesBuffer::new(&sample_file))?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut BytesBuffer::new(&sample_file),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::AFSDB(rdata) => rdata,
             _ => unreachable!(),
         };

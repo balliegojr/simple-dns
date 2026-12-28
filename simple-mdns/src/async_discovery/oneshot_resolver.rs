@@ -2,7 +2,9 @@ use crate::{
     socket_helper::{join_multicast, nonblocking, sender_socket},
     NetworkScope, SimpleMdnsError, UNICAST_RESPONSE,
 };
-use simple_dns::{header_buffer, rdata::RData, Name, Packet, Question, CLASS, TYPE};
+use simple_dns::{
+    header_buffer, rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TYPE,
+};
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -67,7 +69,8 @@ impl OneShotMdnsResolver {
     ) -> Result<Option<Vec<u8>>, SimpleMdnsError> {
         self.sender_socket
             .send_to(
-                &packet.build_bytes_vec_compressed()?,
+                &packet
+                    .build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
                 self.network_scope.socket_address(),
             )
             .await?;
@@ -91,7 +94,8 @@ impl OneShotMdnsResolver {
 
         self.sender_socket
             .send_to(
-                &packet.build_bytes_vec_compressed()?,
+                &packet
+                    .build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
                 self.network_scope.socket_address(),
             )
             .await?;
@@ -107,7 +111,7 @@ impl OneShotMdnsResolver {
                 }
             };
 
-            let response = match Packet::parse(&buffer) {
+            let response = match crate::parse_packet(&buffer) {
                 Ok(packet) => packet,
                 Err(err) => {
                     log::error!("Received invalid packet: {}", err);
@@ -147,7 +151,7 @@ impl OneShotMdnsResolver {
 
         self.sender_socket
             .send_to(
-                &packet.build_bytes_vec()?,
+                &packet.build_bytes_vec_with(WritingOptions::default().mdns())?,
                 self.network_scope.socket_address(),
             )
             .await?;
@@ -163,7 +167,7 @@ impl OneShotMdnsResolver {
                 }
             };
 
-            let response = match Packet::parse(&buffer) {
+            let response = match crate::parse_packet(&buffer) {
                 Ok(packet) => packet,
                 Err(err) => {
                     log::error!("Received invalid packet: {}", err);

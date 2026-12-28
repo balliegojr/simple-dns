@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -31,12 +32,12 @@ impl RouteThrough<'_> {
 }
 
 impl<'a> WireParse<'a> for RouteThrough<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let preference = data.get_u16()?;
-        let intermediate_host = Name::parse(data)?;
+        let intermediate_host = Name::parse(data, options)?;
 
         Ok(Self {
             preference,
@@ -46,9 +47,13 @@ impl<'a> WireParse<'a> for RouteThrough<'a> {
 }
 
 impl<'a> WireWrite<'a> for RouteThrough<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.preference.to_be_bytes())?;
-        self.intermediate_host.write_to(out)
+        self.intermediate_host.write_to(out, options)
     }
 }
 
@@ -75,9 +80,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(rt.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(rt
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let rt = RouteThrough::parse(&mut data[..].into());
+        let rt = RouteThrough::parse(&mut data[..].into(), &mut Default::default());
         assert!(rt.is_ok());
         let rt = rt.unwrap();
 
@@ -92,7 +99,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/RT.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::RouteThrough(rdata) => rdata,
             _ => unreachable!(),
         };

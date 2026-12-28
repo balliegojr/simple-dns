@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter, MAX_CHARACTER_STRING_LENGTH},
     lib::{vec, FromUtf8Error, String, Vec},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -224,7 +225,10 @@ impl<'a> TryFrom<TXT<'a>> for String {
 }
 
 impl<'a> WireParse<'a> for TXT<'a> {
-    fn parse(data: &mut crate::bytes_buffer::BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(
+        data: &mut crate::bytes_buffer::BytesBuffer<'a>,
+        options: &mut ParsingOptions,
+    ) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -232,7 +236,7 @@ impl<'a> WireParse<'a> for TXT<'a> {
         let mut size = 0;
 
         while data.has_remaining() {
-            let char_str = CharacterString::parse(data)?;
+            let char_str = CharacterString::parse(data, options)?;
             size += char_str.len();
             strings.push(char_str);
         }
@@ -242,12 +246,16 @@ impl<'a> WireParse<'a> for TXT<'a> {
 }
 
 impl<'a> WireWrite<'a> for TXT<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         if self.strings.is_empty() {
             out.write_all(&[0])?;
         } else {
             for string in &self.strings {
-                string.write_to(out)?;
+                string.write_to(out, options)?;
             }
         }
         Ok(())
@@ -279,10 +287,10 @@ mod tests {
             .with_char_string("version=0.1".try_into()?)
             .with_char_string("proto=123".try_into()?);
 
-        txt.write_to(&mut Plain(&mut out))?;
+        txt.write_to(&mut Plain(&mut out), &Default::default())?;
         assert_eq!(out.len(), txt.len());
 
-        let txt2 = TXT::parse(&mut out[..].into())?;
+        let txt2 = TXT::parse(&mut out[..].into(), &mut Default::default())?;
         assert_eq!(2, txt2.strings.len());
         assert_eq!(txt.strings[0], txt2.strings[0]);
         assert_eq!(txt.strings[1], txt2.strings[1]);
@@ -338,7 +346,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/TXT.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::TXT(rdata) => rdata,
             _ => unreachable!(),
         };
@@ -355,9 +368,11 @@ mod tests {
         let txt: TXT = string.as_str().try_into()?;
 
         let mut bytes = Vec::new();
-        assert!(txt.write_to(&mut Plain(&mut bytes)).is_ok());
+        assert!(txt
+            .write_to(&mut Plain(&mut bytes), &Default::default())
+            .is_ok());
 
-        let parsed_txt = TXT::parse(&mut bytes[..].into())?;
+        let parsed_txt = TXT::parse(&mut bytes[..].into(), &mut Default::default())?;
         let parsed_string: String = parsed_txt.try_into()?;
 
         assert_eq!(parsed_string, string);

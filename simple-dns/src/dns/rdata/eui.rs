@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -28,7 +29,7 @@ impl RR for EUI64 {
 }
 
 impl WireParse<'_> for EUI48 {
-    fn parse(data: &mut BytesBuffer) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -38,7 +39,11 @@ impl WireParse<'_> for EUI48 {
 }
 
 impl<'a> WireWrite<'a> for EUI48 {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.address)
     }
 }
@@ -48,7 +53,7 @@ impl Wire<'_> for EUI48 {
 }
 
 impl WireParse<'_> for EUI64 {
-    fn parse(data: &mut BytesBuffer) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -58,7 +63,11 @@ impl WireParse<'_> for EUI64 {
 }
 
 impl<'a> WireWrite<'a> for EUI64 {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.address)
     }
 }
@@ -107,8 +116,10 @@ mod tests {
         let mac = [0, 0, 0, 0, 0, 0];
         let rdata = EUI48 { address: mac };
         let mut writer = Vec::new();
-        rdata.write_to(&mut Plain(&mut writer)).unwrap();
-        let rdata = EUI48::parse(&mut BytesBuffer::new(&writer)).unwrap();
+        rdata
+            .write_to(&mut Plain(&mut writer), &Default::default())
+            .unwrap();
+        let rdata = EUI48::parse(&mut BytesBuffer::new(&writer), &mut Default::default()).unwrap();
         assert_eq!(rdata.address, mac);
     }
 
@@ -117,8 +128,10 @@ mod tests {
         let mac = [0, 0, 0, 0, 0, 0, 0, 0];
         let rdata = EUI64 { address: mac };
         let mut writer = Vec::new();
-        rdata.write_to(&mut Plain(&mut writer)).unwrap();
-        let rdata = EUI64::parse(&mut (&writer[..]).into()).unwrap();
+        rdata
+            .write_to(&mut Plain(&mut writer), &Default::default())
+            .unwrap();
+        let rdata = EUI64::parse(&mut (&writer[..]).into(), &mut Default::default()).unwrap();
         assert_eq!(rdata.address, mac);
     }
 
@@ -127,10 +140,13 @@ mod tests {
     fn parse_sample_eui48() -> Result<(), Box<dyn std::error::Error>> {
         let sample_file = std::fs::read("samples/zonefile/EUI48.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::EUI48(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::EUI48(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.address, [0x00, 0x00, 0x5e, 0x00, 0x53, 0x2a]);
 
@@ -142,10 +158,13 @@ mod tests {
     fn parse_sample_eui64() -> Result<(), Box<dyn std::error::Error>> {
         let sample_file = std::fs::read("samples/zonefile/EUI64.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::EUI64(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::EUI64(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(
             sample_rdata.address,

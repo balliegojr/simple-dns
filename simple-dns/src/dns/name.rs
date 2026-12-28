@@ -2,13 +2,15 @@ use crate::{
     bytes_buffer::BytesBuffer,
     lib::{
         fmt::{Debug, Display, Formatter, Result as FmtResult},
-        format, Hash, Hasher, Iter, TryFrom, Vec,
+        format, Hash, Hasher, Iter, String, TryFrom, Vec,
     },
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::{
     label::{Label, LabelsIter},
-    Wire, WireParse, WireWrite, WireWriter, MAX_LABEL_LENGTH, MAX_NAME_LENGTH,
+    Wire, WireParse, WireWrite, WireWriter, MAX_LABEL_LENGTH, MAX_MDNS_NAME_LENGTH,
+    MAX_NAME_LENGTH,
 };
 
 const POINTER_MASK: u8 = 0b1100_0000;
@@ -23,6 +25,15 @@ const MAX_NAME_INDIRECTS: usize = 2;
 // NOTE: there are no extend labels implemented today
 // const EXTENDED_LABEL: u8 = 0b0100_0000;
 // const EXTENDED_LABEL_U16: u16 = 0b0100_0000_0000_0000;
+
+/// mDNS names must be UTF-8, see RFC 6762 section 16
+fn validate_utf8(label: &[u8]) -> crate::Result<()> {
+    if core::str::from_utf8(label).is_err() {
+        String::from_utf8(label.to_vec()).map_err(crate::SimpleDnsError::InvalidUtf8String)?;
+    }
+
+    Ok(())
+}
 
 /// A Name represents a domain-name, which consists of character strings separated by dots.  
 /// Each section of a name is called label  
@@ -93,13 +104,34 @@ impl<'a> Name<'a> {
     /// The content of the labels is not checked against a naming rule, use the `is_valid_*`
     /// methods for that.
     pub fn new(name: &'a str) -> crate::Result<Self> {
+        Self::with_max_length(name, MAX_NAME_LENGTH)
+    }
+
+    /// Creates a new Name for multicast DNS, which may be one octet longer than a DNS name
+    ///
+    /// The limit is 255 octets not counting the terminating zero, see
+    /// [RFC 6762 appendix C](https://tools.ietf.org/html/rfc6762#appendix-C). The labels must also
+    /// be UTF-8 after unescaping, see
+    /// [RFC 6762 section 16](https://tools.ietf.org/html/rfc6762#section-16). Otherwise it behaves
+    /// like [`Name::new`].
+    pub fn new_mdns(name: &'a str) -> crate::Result<Self> {
+        let name = Self::with_max_length(name, MAX_MDNS_NAME_LENGTH)?;
+        // Escape sequences can produce any octet, even though the text is UTF-8
+        name.labels
+            .iter()
+            .try_for_each(|label| validate_utf8(&label.data))?;
+
+        Ok(name)
+    }
+
+    fn with_max_length(name: &'a str, max_length: usize) -> crate::Result<Self> {
         let labels = LabelsIter::new(name.as_bytes())
             .map(Label::new)
             .collect::<Result<Vec<Label>, _>>()?;
 
         let name = Self { labels };
 
-        if name.len() > MAX_NAME_LENGTH {
+        if name.len() > max_length {
             Err(crate::SimpleDnsError::InvalidServiceName)
         } else {
             Ok(name)
@@ -301,7 +333,7 @@ impl<'a> Name<'a> {
 }
 
 impl<'a> WireParse<'a> for Name<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -312,6 +344,8 @@ impl<'a> WireParse<'a> for Name<'a> {
             name_len: &mut usize,
             labels: &mut Vec<Label<'a>>,
             budget: &mut usize,
+            max_length: usize,
+            mdns: bool,
         ) -> crate::Result<Option<usize>> {
             loop {
                 match data.get_u8()? {
@@ -334,7 +368,7 @@ impl<'a> WireParse<'a> for Name<'a> {
                         *name_len += 1 + len as usize;
 
                         // Checking the full name len to avoid circular pointers
-                        if *name_len >= MAX_NAME_LENGTH {
+                        if *name_len >= max_length {
                             return Err(crate::SimpleDnsError::InvalidDnsPacket);
                         }
 
@@ -344,7 +378,12 @@ impl<'a> WireParse<'a> for Name<'a> {
 
                         // Parsing allow invalid characters in the label.
                         // However, the length of the label must be validated (above)
-                        labels.push(Label::new_unchecked(data.get_slice(len as usize)?));
+                        let label = data.get_slice(len as usize)?;
+                        if mdns {
+                            validate_utf8(label)?;
+                        }
+
+                        labels.push(Label::new_unchecked(label));
                     }
                 }
             }
@@ -352,9 +391,21 @@ impl<'a> WireParse<'a> for Name<'a> {
 
         let mut labels = Vec::new();
         let mut name_len = 0usize;
-        let mut budget = data.budget();
+        let mut budget = options.ptr_budget;
+        let max_length = if options.mdns {
+            MAX_MDNS_NAME_LENGTH
+        } else {
+            MAX_NAME_LENGTH
+        };
 
-        let mut pointer = parse_labels(data, &mut name_len, &mut labels, &mut budget)?;
+        let mut pointer = parse_labels(
+            data,
+            &mut name_len,
+            &mut labels,
+            &mut budget,
+            max_length,
+            options.mdns,
+        )?;
 
         let mut new_data = data.clone();
         let mut hops = 0;
@@ -370,7 +421,14 @@ impl<'a> WireParse<'a> for Name<'a> {
 
             new_data = new_data.new_at(p)?;
             let labels_before = labels.len();
-            pointer = parse_labels(&mut new_data, &mut name_len, &mut labels, &mut budget)?;
+            pointer = parse_labels(
+                &mut new_data,
+                &mut name_len,
+                &mut labels,
+                &mut budget,
+                max_length,
+                options.mdns,
+            )?;
 
             // A pointer and no new label means that the jump landed directly on a pointer
             if pointer.is_some() && labels.len() == labels_before {
@@ -383,18 +441,26 @@ impl<'a> WireParse<'a> for Name<'a> {
             }
         }
 
-        data.set_budget(budget);
+        options.ptr_budget = budget;
 
         Ok(Self { labels })
     }
 }
 
 impl<'a> WireWrite<'a> for Name<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         for (i, label) in self.iter().enumerate() {
-            if let Some(p) = out.get_ptr(&self.labels[i..]) {
-                out.write_all(&(p | POINTER_MASK_U16).to_be_bytes())?;
-                return Ok(());
+            // `get_ptr` also registers the labels as a target, which a name written in full must
+            // not become
+            if options.compression {
+                if let Some(p) = out.get_ptr(&self.labels[i..]) {
+                    out.write_all(&(p | POINTER_MASK_U16).to_be_bytes())?;
+                    return Ok(());
+                }
             }
 
             out.write_all(&[label.len() as u8])?;
@@ -482,6 +548,7 @@ mod tests {
     use crate::dns::{Compressed, Plain};
     use crate::lib::Cursor;
     use crate::lib::Write;
+    use crate::ParsingOptions;
     use crate::{lib::Vec, SimpleDnsError};
 
     #[test]
@@ -508,10 +575,10 @@ mod tests {
             b"\x00\x00\x00\x01F\x03ISI\x04ARPA\x00\x03FOO\x01F\x03ISI\x04ARPA\x00\x04ARPA\x00",
         );
         data.advance(3).unwrap();
-        let name = Name::parse(&mut data).unwrap();
+        let name = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("F.ISI.ARPA", name.to_string());
 
-        let name = Name::parse(&mut data).unwrap();
+        let name = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("FOO.F.ISI.ARPA", name.to_string());
     }
 
@@ -520,16 +587,16 @@ mod tests {
         let mut data = BytesBuffer::new(b"\x00\x00\x00\x01F\x03ISI\x04ARPA\x00\x03FOO\xc0\x03\x03BAR\xc0\x03\x07INVALID\xc0\x1b" );
         data.advance(3).unwrap();
 
-        let name = Name::parse(&mut data).unwrap();
+        let name = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("F.ISI.ARPA", name.to_string());
 
-        let name = Name::parse(&mut data).unwrap();
+        let name = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("FOO.F.ISI.ARPA", name.to_string());
 
-        let name = Name::parse(&mut data).unwrap();
+        let name = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("BAR.F.ISI.ARPA", name.to_string());
 
-        assert!(Name::parse(&mut data).is_err());
+        assert!(Name::parse(&mut data, &mut Default::default()).is_err());
     }
 
     #[test]
@@ -538,7 +605,7 @@ mod tests {
         data.advance(12).unwrap();
 
         assert_eq!(
-            Name::parse(&mut data),
+            Name::parse(&mut data, &mut Default::default()),
             Err(SimpleDnsError::InvalidDnsPacket)
         );
     }
@@ -547,16 +614,16 @@ mod tests {
     fn parse_decreases_budget_by_one_for_each_pointer() -> crate::Result<()> {
         // `local` at offset 0, followed by entries of one label and a pointer to the previous
         // entry: 23 -> 19 -> 15 -> 11 -> 7 -> 0
-        let mut data = BytesBuffer::with_budget(
+        let mut data = BytesBuffer::new(
             b"\x05local\x00\x01a\xc0\x00\x01b\xc0\x07\x01c\xc0\x0b\x01d\xc0\x0f\x01e\xc0\x13",
-            10,
         );
+        let mut options = ParsingOptions::default().with_budget(10);
         data.advance(23)?;
 
-        let name = Name::parse(&mut data)?;
+        let name = Name::parse(&mut data, &mut options)?;
 
         assert_eq!("e.d.c.b.a.local", name.to_string());
-        assert_eq!(5, data.budget());
+        assert_eq!(5, options.ptr_budget);
         Ok(())
     }
 
@@ -568,13 +635,16 @@ mod tests {
         // 3 pointers in a row: 11 -> 9 -> 7 -> 0
         let mut data = BytesBuffer::new(bytes);
         data.advance(11)?;
-        assert_eq!("local", Name::parse(&mut data)?.to_string());
+        assert_eq!(
+            "local",
+            Name::parse(&mut data, &mut Default::default())?.to_string()
+        );
 
         // 4 pointers in a row: 13 -> 11 -> 9 -> 7 -> 0
         let mut data = BytesBuffer::new(bytes);
         data.advance(13)?;
         assert_eq!(
-            Name::parse(&mut data),
+            Name::parse(&mut data, &mut Default::default()),
             Err(SimpleDnsError::InvalidDnsPacket)
         );
         Ok(())
@@ -588,7 +658,10 @@ mod tests {
         );
         data.advance(21)?;
 
-        assert_eq!("a.local", Name::parse(&mut data)?.to_string());
+        assert_eq!(
+            "a.local",
+            Name::parse(&mut data, &mut Default::default())?.to_string()
+        );
         Ok(())
     }
 
@@ -614,7 +687,7 @@ mod tests {
             // the last entry of an even length chain is a bare pointer
             let mut data = BytesBuffer::new(bytes);
             data.advance(bytes.len() - 2)?;
-            Name::parse(&mut data)
+            Name::parse(&mut data, &mut Default::default())
         }
 
         assert_eq!(64, parse_top(&chain(128))?.get_labels().len());
@@ -628,7 +701,7 @@ mod tests {
         let mut data = BytesBuffer::new(&bytes);
         data.advance(bytes.len() - 4)?;
         assert_eq!(
-            Name::parse(&mut data),
+            Name::parse(&mut data, &mut Default::default()),
             Err(SimpleDnsError::InvalidDnsPacket)
         );
         Ok(())
@@ -638,14 +711,14 @@ mod tests {
     fn test_write() {
         let mut bytes = Vec::with_capacity(30);
         Name::new_unchecked("_srv._udp.local")
-            .write_to(&mut Plain(&mut bytes))
+            .write_to(&mut Plain(&mut bytes), &Default::default())
             .unwrap();
 
         assert_eq!(b"\x04_srv\x04_udp\x05local\x00", &bytes[..]);
 
         let mut bytes = Vec::with_capacity(30);
         Name::new_unchecked("_srv._udp.local2.")
-            .write_to(&mut Plain(&mut bytes))
+            .write_to(&mut Plain(&mut bytes), &Default::default())
             .unwrap();
 
         assert_eq!(b"\x04_srv\x04_udp\x06local2\x00", &bytes[..]);
@@ -667,7 +740,7 @@ mod tests {
     fn root_name_should_write_zero() {
         let mut bytes = Vec::with_capacity(30);
         Name::new_unchecked(".")
-            .write_to(&mut Plain(&mut bytes))
+            .write_to(&mut Plain(&mut bytes), &Default::default())
             .unwrap();
 
         assert_eq!(b"\x00", &bytes[..]);
@@ -682,15 +755,15 @@ mod tests {
 
         let f_isi_arpa = Name::new_unchecked("F.ISI.ARPA");
         f_isi_arpa
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add F.ISI.ARPA");
         let foo_f_isi_arpa = Name::new_unchecked("FOO.F.ISI.ARPA");
         foo_f_isi_arpa
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add FOO.F.ISI.ARPA");
 
         Name::new_unchecked("BAR.F.ISI.ARPA")
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add FOO.F.ISI.ARPA");
 
         let data = b"\x00\x00\x00\x01F\x03ISI\x04ARPA\x00\x03FOO\xc0\x03\x03BAR\xc0\x03";
@@ -703,18 +776,20 @@ mod tests {
         let mut out = Compressed::new(&mut buf);
 
         let isi_arpa = Name::new_unchecked("ISI.ARPA");
-        isi_arpa.write_to(&mut out).expect("failed to add ISI.ARPA");
+        isi_arpa
+            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .expect("failed to add ISI.ARPA");
 
         let f_isi_arpa = Name::new_unchecked("F.ISI.ARPA");
         f_isi_arpa
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add F.ISI.ARPA");
         let foo_f_isi_arpa = Name::new_unchecked("FOO.F.ISI.ARPA");
         foo_f_isi_arpa
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add F.ISI.ARPA");
         Name::new_unchecked("BAR.F.ISI.ARPA")
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add F.ISI.ARPA");
 
         let expected = b"\x03ISI\x04ARPA\x00\x01F\xc0\x00\x03FOO\xc0\x0a\x03BAR\xc0\x0a";
@@ -722,13 +797,13 @@ mod tests {
 
         let mut data = BytesBuffer::new(buf.get_ref());
 
-        let first = Name::parse(&mut data).unwrap();
+        let first = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("ISI.ARPA", first.to_string());
-        let second = Name::parse(&mut data).unwrap();
+        let second = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("F.ISI.ARPA", second.to_string());
-        let third = Name::parse(&mut data).unwrap();
+        let third = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("FOO.F.ISI.ARPA", third.to_string());
-        let fourth = Name::parse(&mut data).unwrap();
+        let fourth = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!("BAR.F.ISI.ARPA", fourth.to_string());
     }
 
@@ -741,11 +816,15 @@ mod tests {
         let upper = Name::new_unchecked("FOO.LOCAL");
         assert_eq!(lower, upper);
 
-        lower.write_to(&mut out).expect("failed to add foo.local");
-        upper.write_to(&mut out).expect("failed to add FOO.LOCAL");
+        lower
+            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .expect("failed to add foo.local");
+        upper
+            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .expect("failed to add FOO.LOCAL");
         // an exact repeat is still compressed
         upper
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add FOO.LOCAL again");
 
         let expected = b"\x03foo\x05local\x00\x03FOO\x05LOCAL\x00\xc0\x0b";
@@ -753,8 +832,8 @@ mod tests {
 
         // casing survives a parse of the compressed bytes
         let mut data = BytesBuffer::new(buf.get_ref());
-        let first = Name::parse(&mut data).unwrap();
-        let second = Name::parse(&mut data).unwrap();
+        let first = Name::parse(&mut data, &mut Default::default()).unwrap();
+        let second = Name::parse(&mut data, &mut Default::default()).unwrap();
         assert_eq!(b"FOO", second.get_labels()[0].as_ref());
         assert_eq!(b"foo", first.get_labels()[0].as_ref());
     }
@@ -766,16 +845,16 @@ mod tests {
 
         let foo_bar_baz = Name::new_unchecked("FOO.BAR.BAZ");
         foo_bar_baz
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add FOO.BAR.BAZ");
 
         let foo_bar_buz = Name::new_unchecked("FOO.BAR.BUZ");
         foo_bar_buz
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add FOO.BAR.BUZ");
 
         Name::new_unchecked("FOO.BAR")
-            .write_to(&mut out)
+            .write_to(&mut out, &WritingOptions::default().with_compression())
             .expect("failed to add FOO.BAR");
 
         let expected = b"\x03FOO\x03BAR\x03BAZ\x00\x03FOO\x03BAR\x03BUZ\x00\x03FOO\x03BAR\x00";
@@ -792,8 +871,14 @@ mod tests {
         let mut data =
             BytesBuffer::new(b"\x00\x00\x00\x01F\x03ISI\x04ARPA\x00\x03FOO\xc0\x03\x03BAR\xc0\x03");
         data.advance(3)?;
-        assert_eq!(Name::new("F.ISI.ARPA")?, Name::parse(&mut data)?);
-        assert_eq!(Name::new("FOO.F.ISI.ARPA")?, Name::parse(&mut data)?);
+        assert_eq!(
+            Name::new("F.ISI.ARPA")?,
+            Name::parse(&mut data, &mut Default::default())?
+        );
+        assert_eq!(
+            Name::new("FOO.F.ISI.ARPA")?,
+            Name::parse(&mut data, &mut Default::default())?
+        );
         Ok(())
     }
 
@@ -801,11 +886,14 @@ mod tests {
     fn len() -> crate::Result<()> {
         let mut bytes = Vec::new();
         let name_one = Name::new_unchecked("ex.com.");
-        name_one.write_to(&mut Plain(&mut bytes))?;
+        name_one.write_to(&mut Plain(&mut bytes), &Default::default())?;
 
         assert_eq!(8, bytes.len());
         assert_eq!(bytes.len(), name_one.len());
-        assert_eq!(8, Name::parse(&mut BytesBuffer::new(&bytes))?.len());
+        assert_eq!(
+            8,
+            Name::parse(&mut BytesBuffer::new(&bytes), &mut Default::default())?.len()
+        );
 
         Ok(())
     }
@@ -815,8 +903,8 @@ mod tests {
         let name_one = Name::new_unchecked("ex.com.");
         let mut bytes = Cursor::new(Vec::new());
         let mut out = Compressed::new(&mut bytes);
-        name_one.write_to(&mut out)?;
-        name_one.write_to(&mut out)?;
+        name_one.write_to(&mut out, &WritingOptions::default().with_compression())?;
+        name_one.write_to(&mut out, &WritingOptions::default().with_compression())?;
 
         assert_eq!(10, bytes.get_ref().len());
         Ok(())
@@ -837,12 +925,12 @@ mod tests {
 
         assert_eq!(
             get_hash(&Name::new("F.ISI.ARPA")?),
-            get_hash(&Name::parse(&mut data)?)
+            get_hash(&Name::parse(&mut data, &mut Default::default())?)
         );
 
         assert_eq!(
             get_hash(&Name::new("FOO.F.ISI.ARPA")?),
-            get_hash(&Name::parse(&mut data)?)
+            get_hash(&Name::parse(&mut data, &mut Default::default())?)
         );
 
         Ok(())
@@ -905,22 +993,22 @@ mod tests {
 
         // before the boundary
         let old_pos = out.writer.position();
-        name1.write_to(&mut out)?;
+        name1.write_to(&mut out, &WritingOptions::default().with_compression())?;
         assert_eq!(out.writer.position() - old_pos, name1.len() as u64);
 
         // after the boundary
         let old_pos = out.writer.position();
-        name2.write_to(&mut out)?;
+        name2.write_to(&mut out, &WritingOptions::default().with_compression())?;
         assert_eq!(out.writer.position() - old_pos, name2.len() as u64);
 
         // should be compressed
         let old_pos = out.writer.position();
-        name1.write_to(&mut out)?;
+        name1.write_to(&mut out, &WritingOptions::default().with_compression())?;
         assert_eq!(out.writer.position() - old_pos, 2);
 
         // should not be compressed
         let old_pos = out.writer.position();
-        name2.write_to(&mut out)?;
+        name2.write_to(&mut out, &WritingOptions::default().with_compression())?;
         assert_eq!(out.writer.position() - old_pos, name2.len() as u64);
 
         Ok(())
@@ -976,12 +1064,13 @@ mod tests {
     fn escaped_dot_is_a_single_label_on_the_wire() {
         let name = Name::new(r"a\.b.local").expect("failed to build name");
         let mut bytes = Vec::new();
-        name.write_to(&mut Plain(&mut bytes)).unwrap();
+        name.write_to(&mut Plain(&mut bytes), &Default::default())
+            .unwrap();
 
         // the dot is plain data on the wire, no escaping
         assert_eq!(b"\x03a.b\x05local\x00", &bytes[..]);
 
-        let parsed = Name::parse(&mut BytesBuffer::new(&bytes)).unwrap();
+        let parsed = Name::parse(&mut BytesBuffer::new(&bytes), &mut Default::default()).unwrap();
         assert_eq!(name, parsed);
         assert_eq!(r"a\.b.local", parsed.to_string());
     }
@@ -1112,7 +1201,8 @@ mod tests {
         assert_eq!(b"a\x00\xffz", name.get_labels()[0].as_ref());
 
         let mut bytes = Vec::new();
-        name.write_to(&mut Plain(&mut bytes)).unwrap();
+        name.write_to(&mut Plain(&mut bytes), &Default::default())
+            .unwrap();
         assert_eq!(b"\x04a\x00\xffz\x05local\x00", &bytes[..]);
     }
 

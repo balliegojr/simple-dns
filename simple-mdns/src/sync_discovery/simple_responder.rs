@@ -1,6 +1,6 @@
 use std::sync::{Arc, RwLock};
 
-use simple_dns::{header_buffer, Packet, PacketFlag, ResourceRecord};
+use simple_dns::{header_buffer, PacketFlag, ResourceRecord, WritingOptions};
 
 use crate::{
     build_reply,
@@ -117,11 +117,13 @@ impl SimpleMdnsResponder {
                 continue;
             }
 
-            match Packet::parse(&recv_buffer[..count]) {
+            match crate::parse_packet(&recv_buffer[..count]) {
                 Ok(packet) => {
                     match build_reply(packet, &resources.read().unwrap()) {
                         Some((reply_packet, unicast_response)) => {
-                            let reply = match reply_packet.build_bytes_vec_compressed() {
+                            let reply = match reply_packet.build_bytes_vec_with(
+                                WritingOptions::default().mdns().with_compression(),
+                            ) {
                                 Ok(reply) => reply,
                                 Err(err) => {
                                     log::error!("Failed to build reply {err}");

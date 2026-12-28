@@ -5,6 +5,7 @@ use crate::{
     lib::{Cow, Ipv4Addr, Ipv6Addr},
     Name,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 /// IPSECKEY record type stores information about IPsec key material
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
@@ -49,7 +50,7 @@ impl RR for IPSECKEY<'_> {
 }
 
 impl<'a> WireParse<'a> for IPSECKEY<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -60,7 +61,7 @@ impl<'a> WireParse<'a> for IPSECKEY<'a> {
             0 => Gateway::None,
             1 => Gateway::IPv4(data.get_u32()?.into()),
             2 => Gateway::IPv6(data.get_u128()?.into()),
-            3 => Gateway::Domain(Name::parse(data)?),
+            3 => Gateway::Domain(Name::parse(data, options)?),
             _ => return Err(crate::SimpleDnsError::AttemptedInvalidOperation),
         };
         let public_key = data.get_remaining();
@@ -74,7 +75,11 @@ impl<'a> WireParse<'a> for IPSECKEY<'a> {
 }
 
 impl<'a> WireWrite<'a> for IPSECKEY<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         match &self.gateway {
             Gateway::None => {
                 out.write_all(&[self.precedence, 0, self.algorithm])?;
@@ -89,7 +94,7 @@ impl<'a> WireWrite<'a> for IPSECKEY<'a> {
             }
             Gateway::Domain(name) => {
                 out.write_all(&[self.precedence, 3, self.algorithm])?;
-                name.write_to(&mut out.as_plain())?
+                name.write_to(out, &options.disable_compression())?
             }
         };
         out.write_all(&self.public_key)?;
@@ -139,9 +144,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        ipseckey.write_to(&mut Plain(&mut data)).unwrap();
+        ipseckey
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .unwrap();
 
-        let ipseckey = IPSECKEY::parse(&mut (&data[..]).into()).unwrap();
+        let ipseckey = IPSECKEY::parse(&mut (&data[..]).into(), &mut Default::default()).unwrap();
         assert_eq!(ipseckey.precedence, 10);
         assert_eq!(ipseckey.algorithm, 2);
         assert_eq!(
@@ -157,10 +164,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/IPSECKEY.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::IPSECKEY(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::IPSECKEY(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.precedence, 10);
         assert_eq!(sample_rdata.algorithm, 2);

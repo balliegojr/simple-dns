@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -24,7 +25,7 @@ impl RR for ZONEMD<'_> {
 }
 
 impl<'a> WireParse<'a> for ZONEMD<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -43,7 +44,11 @@ impl<'a> WireParse<'a> for ZONEMD<'a> {
 }
 
 impl<'a> WireWrite<'a> for ZONEMD<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.serial.to_be_bytes())?;
         out.write_all(&[self.scheme])?;
         out.write_all(&[self.algorithm])?;
@@ -91,9 +96,11 @@ mod tests {
         };
 
         let mut bytes = Vec::new();
-        assert!(zonemd.write_to(&mut Plain(&mut bytes)).is_ok());
+        assert!(zonemd
+            .write_to(&mut Plain(&mut bytes), &Default::default())
+            .is_ok());
 
-        let zonemd = ZONEMD::parse(&mut bytes[..].into());
+        let zonemd = ZONEMD::parse(&mut bytes[..].into(), &mut Default::default());
         assert!(zonemd.is_ok());
         let zonemd = zonemd.unwrap();
 
@@ -110,7 +117,12 @@ mod tests {
 
         let sample_file = std::fs::read("samples/zonefile/ZONEMD.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::ZONEMD(rdata) => rdata,
             _ => unreachable!(),
         };

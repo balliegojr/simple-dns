@@ -1,6 +1,7 @@
 use simple_dns::{
     rdata::{RData, A},
-    Name, Packet, ResourceRecord, SimpleDnsError, CLASS, QCLASS, QTYPE, RCODE, TYPE,
+    Name, Packet, ParsingOptions, ResourceRecord, SimpleDnsError, WritingOptions, CLASS, QCLASS,
+    QTYPE, RCODE, TYPE,
 };
 
 #[test]
@@ -13,7 +14,7 @@ fn parse_ptr_with_compression() {
         0x73, 0x66, 0x74, 0x70, 0x2d, 0x73, 0x73, 0x68, 0x04, 0x5f, 0x74, 0x63, 0x70, 0xc0, 0x23,
     ];
 
-    assert!(Packet::parse(data).is_ok());
+    assert!(Packet::parse_with(data, ParsingOptions::default().mdns()).is_ok());
 }
 
 #[test]
@@ -34,7 +35,7 @@ fn parse_cache_flush_package() {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x89, 0x78, 0xBE, 0x71, 0x63, 0xDC, 0xC3,
     ];
 
-    assert!(Packet::parse(data).is_ok());
+    assert!(Packet::parse_with(data, ParsingOptions::default().mdns()).is_ok());
 }
 
 #[test]
@@ -106,7 +107,7 @@ fn compression_multiple_names() {
     ));
 
     let buffer = packet
-        .build_bytes_vec_compressed()
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
         .expect("Failed to generate packet");
 
     assert!(Packet::parse(&buffer[..]).is_ok());
@@ -147,7 +148,9 @@ fn edns_flags_survive_parse_and_write() {
     assert_eq!(&bytes[..], &packet.build_bytes_vec().unwrap()[..]);
     assert_eq!(
         &bytes[..],
-        &packet.build_bytes_vec_compressed().unwrap()[..]
+        &packet
+            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .unwrap()[..]
     );
 }
 
@@ -182,7 +185,9 @@ fn build_bytes_vec_after_parsing_compressed_have_correct_length() {
         simple_dns::rdata::RData::CNAME(simple_dns::Name::new(name).unwrap().into()),
     ));
 
-    let compressed = original.build_bytes_vec_compressed().unwrap();
+    let compressed = original
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .unwrap();
     let decompressed = Packet::parse(&compressed).unwrap();
 
     let encoded = decompressed.build_bytes_vec().unwrap();
@@ -248,7 +253,9 @@ fn parse_large_compressed_packet() {
         ));
     }
 
-    let bytes = packet.build_bytes_vec_compressed().unwrap();
+    let bytes = packet
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .unwrap();
     assert!(bytes.len() <= u16::MAX as usize);
 
     let parsed = Packet::parse(&bytes).unwrap();
@@ -279,7 +286,9 @@ fn parse_ip6_arpa_cnames() {
         ));
     }
 
-    let bytes = packet.build_bytes_vec_compressed().unwrap();
+    let bytes = packet
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .unwrap();
     assert!(bytes.len() <= u16::MAX as usize);
     assert_eq!(
         packet.answers.len(),
@@ -310,15 +319,17 @@ fn parse_with_pointer_budget_applies_the_given_limit() {
             false,
         ));
     }
-    let bytes = packet.build_bytes_vec_compressed().unwrap();
+    let bytes = packet
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .unwrap();
 
     // 0 + 1 + 2 + 3 + 4 + 5 + 5 jumps
     assert!(matches!(
-        Packet::parse_with_pointer_budget(&bytes, 19),
+        Packet::parse_with(&bytes, ParsingOptions::default().mdns().with_budget(19)),
         Err(SimpleDnsError::NameDecodeLimitExceeded)
     ));
-    assert!(Packet::parse_with_pointer_budget(&bytes, 20).is_ok());
-    assert!(Packet::parse_with_pointer_budget(&bytes, 21).is_ok());
+    assert!(Packet::parse_with(&bytes, ParsingOptions::default().mdns().with_budget(20)).is_ok());
+    assert!(Packet::parse_with(&bytes, ParsingOptions::default().mdns().with_budget(21)).is_ok());
 }
 
 #[test]

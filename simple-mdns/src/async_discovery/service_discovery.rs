@@ -1,4 +1,4 @@
-use simple_dns::{rdata::RData, Name, Packet, Question, CLASS, TYPE};
+use simple_dns::{rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TYPE};
 use tokio::{
     net::UdpSocket,
     select, spawn,
@@ -252,7 +252,7 @@ impl ServiceDiscoveryExecutor {
         origin_addr: SocketAddr,
         on_discovery: &mut Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
     ) -> Result<(), SimpleMdnsError> {
-        let packet = Packet::parse(buf)?;
+        let packet = crate::parse_packet(buf)?;
         if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
             log::trace!("received response packet {}", packet.id());
             add_response_to_resources(
@@ -266,7 +266,9 @@ impl ServiceDiscoveryExecutor {
         } else {
             match crate::build_reply(packet, &*self.resource_manager.read().await) {
                 Some((reply_packet, unicast_response)) => {
-                    let reply = reply_packet.build_bytes_vec_compressed()?;
+                    let reply = reply_packet.build_bytes_vec_with(
+                        WritingOptions::default().mdns().with_compression(),
+                    )?;
 
                     let reply_addr = if unicast_response {
                         origin_addr
@@ -332,7 +334,8 @@ impl ServiceDiscoveryExecutor {
             return Ok(());
         }
 
-        let bytes = packet.build_bytes_vec_compressed()?;
+        let bytes =
+            packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?;
         self.sender_socket
             .send_to(&bytes, &self.network_scope.socket_address())
             .await?;
@@ -353,7 +356,8 @@ impl ServiceDiscoveryExecutor {
 
         self.sender_socket
             .send_to(
-                &packet.build_bytes_vec_compressed()?,
+                &packet
+                    .build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
                 &self.network_scope.socket_address(),
             )
             .await?;

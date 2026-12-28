@@ -22,17 +22,24 @@ macro_rules! rr_wrapper {
         }
 
         impl<'a> WireParse<'a> for $t<'a> {
-            fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+            fn parse(
+                data: &mut BytesBuffer<'a>,
+                options: &mut ParsingOptions,
+            ) -> crate::Result<Self>
             where
                 Self: Sized,
             {
-                $w::parse(data).map(|n| $t(n))
+                $w::parse(data, options).map(|n| $t(n))
             }
         }
 
         impl<'a> WireWrite<'a> for $t<'a> {
-            fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-                self.0.write_to(out)
+            fn write_to<W: WireWriter<'a>>(
+                &'a self,
+                out: &mut W,
+                options: &WritingOptions,
+            ) -> crate::Result<()> {
+                self.0.write_to(out, options)
             }
         }
 
@@ -75,7 +82,7 @@ macro_rules! rdata_enum {
         }
 
         impl<'a> WireParse<'a> for RData<'a> {
-            fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+            fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
             where
                 Self: Sized,
             {
@@ -86,8 +93,7 @@ macro_rules! rdata_enum {
                 // parsing code
                 if rdatatype == TYPE::OPT {
                     let mut opt_data = data.new_limited_to(rdatalen + 8)?;
-                    let opt = OPT::parse(&mut opt_data)?;
-                    data.set_budget(opt_data.budget());
+                    let opt = OPT::parse(&mut opt_data, options)?;
 
                     return Ok(RData::OPT(opt));
                 }
@@ -98,21 +104,20 @@ macro_rules! rdata_enum {
                 }
 
                 let mut limited_data = data.new_limited_to(rdatalen)?;
-                let rdata = parse_rdata(&mut limited_data, rdatatype)?;
-                data.set_budget(limited_data.budget());
+                let rdata = parse_rdata(&mut limited_data, rdatatype, options)?;
 
                 Ok(rdata)
             }
         }
 
         impl<'a> WireWrite<'a> for RData<'a> {
-            fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+            fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W, options: &WritingOptions) -> crate::Result<()> {
                 match &self {
                     $(
-                        RData::$i(data) => data.write_to(out),
+                        RData::$i(data) => data.write_to(out, options),
                     )+
 
-                    RData::NULL(_, data) => data.write_to(out),
+                    RData::NULL(_, data) => data.write_to(out, options),
                     RData::Empty(_) => { Ok(()) },
                 }
             }
@@ -161,14 +166,14 @@ macro_rules! rdata_enum {
             }
         }
 
-        fn parse_rdata<'a>(data: &mut BytesBuffer<'a>, rdatatype: TYPE) -> crate::Result<RData<'a>> {
+        fn parse_rdata<'a>(data: &mut BytesBuffer<'a>, rdatatype: TYPE, options: &mut ParsingOptions) -> crate::Result<RData<'a>> {
             let rdata = match rdatatype {
                 $(
-                    TYPE::$i => RData::$i($i::parse(data)?),
+                    TYPE::$i => RData::$i($i::parse(data, options)?),
                 )+
 
-                TYPE::NULL => RData::NULL(rdatatype.into(), NULL::parse(data)?),
-                TYPE::Unknown(rdatatype) => RData::NULL(rdatatype, NULL::parse(data)?),
+                TYPE::NULL => RData::NULL(rdatatype.into(), NULL::parse(data, options)?),
+                TYPE::Unknown(rdatatype) => RData::NULL(rdatatype, NULL::parse(data, options)?),
             };
 
             Ok(rdata)

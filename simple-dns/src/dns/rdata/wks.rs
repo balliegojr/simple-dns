@@ -1,5 +1,6 @@
 use crate::lib::Cow;
 use crate::{bytes_buffer::BytesBuffer, dns::Wire, WireParse, WireWrite, WireWriter};
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -30,7 +31,7 @@ impl WKS<'_> {
 }
 
 impl<'a> WireParse<'a> for WKS<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -47,7 +48,11 @@ impl<'a> WireParse<'a> for WKS<'a> {
 }
 
 impl<'a> WireWrite<'a> for WKS<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.address.to_be_bytes())?;
         out.write_all(&[self.protocol])?;
         out.write_all(&self.bit_map)?;
@@ -76,7 +81,12 @@ mod tests {
 
         let sample_file = std::fs::read("samples/zonefile/WKS.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::WKS(rdata) => rdata,
             _ => unreachable!(),
         };

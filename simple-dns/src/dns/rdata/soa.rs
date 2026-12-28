@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -45,12 +46,12 @@ impl SOA<'_> {
 }
 
 impl<'a> WireParse<'a> for SOA<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
-        let mname = Name::parse(data)?;
-        let rname = Name::parse(data)?;
+        let mname = Name::parse(data, options)?;
+        let rname = Name::parse(data, options)?;
 
         let serial = data.get_u32()?;
         let refresh = data.get_i32()?;
@@ -71,9 +72,13 @@ impl<'a> WireParse<'a> for SOA<'a> {
 }
 
 impl<'a> WireWrite<'a> for SOA<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.mname.write_to(out)?;
-        self.rname.write_to(out)?;
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.mname.write_to(out, options)?;
+        self.rname.write_to(out, options)?;
         out.write_all(&self.serial.to_be_bytes())?;
         out.write_all(&self.refresh.to_be_bytes())?;
         out.write_all(&self.retry.to_be_bytes())?;
@@ -111,9 +116,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(soa.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(soa
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let soa = SOA::parse(&mut data[..].into());
+        let soa = SOA::parse(&mut data[..].into(), &mut Default::default());
         assert!(soa.is_ok());
         let soa = soa.unwrap();
 
@@ -126,7 +133,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/SOA.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::SOA(rdata) => rdata,
             _ => unreachable!(),
         };

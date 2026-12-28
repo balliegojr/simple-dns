@@ -3,6 +3,7 @@ use crate::{
     dns::{CharacterString, Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -35,12 +36,12 @@ impl CAA<'_> {
 }
 
 impl<'a> WireParse<'a> for CAA<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let flag = data.get_u8()?;
-        let tag = CharacterString::parse(data)?;
+        let tag = CharacterString::parse(data, options)?;
         // FIXME: remove quotes if they are the first and last characters
         let value = Cow::Borrowed(data.get_remaining());
 
@@ -49,9 +50,13 @@ impl<'a> WireParse<'a> for CAA<'a> {
 }
 
 impl<'a> WireWrite<'a> for CAA<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.flag.to_be_bytes())?;
-        self.tag.write_to(out)?;
+        self.tag.write_to(out, options)?;
         //FIXME: add quotes if the value is not already quoted
         out.write_all(&self.value)?;
         Ok(())
@@ -81,9 +86,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(caa.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(caa
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let caa = CAA::parse(&mut (&data[..]).into());
+        let caa = CAA::parse(&mut (&data[..]).into(), &mut Default::default());
         assert!(caa.is_ok());
         let caa = caa.unwrap();
 
@@ -121,7 +128,7 @@ mod tests {
         ));
 
         let data = packet
-            .build_bytes_vec_compressed()
+            .build_bytes_vec_with(WritingOptions::default().with_compression())
             .expect("Failed to generate packet");
 
         let mut packet = Packet::parse(&data[..]).expect("Failed to parse packet");

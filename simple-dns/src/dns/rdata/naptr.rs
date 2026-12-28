@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{CharacterString, Name, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -44,16 +45,16 @@ impl NAPTR<'_> {
 }
 
 impl<'a> WireParse<'a> for NAPTR<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let order = data.get_u16()?;
         let preference = data.get_u16()?;
-        let flags = CharacterString::parse(data)?;
-        let services = CharacterString::parse(data)?;
-        let regexp = CharacterString::parse(data)?;
-        let replacement = Name::parse(data)?;
+        let flags = CharacterString::parse(data, options)?;
+        let services = CharacterString::parse(data, options)?;
+        let regexp = CharacterString::parse(data, options)?;
+        let replacement = Name::parse(data, options)?;
 
         Ok(Self {
             order,
@@ -67,13 +68,18 @@ impl<'a> WireParse<'a> for NAPTR<'a> {
 }
 
 impl<'a> WireWrite<'a> for NAPTR<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.order.to_be_bytes())?;
         out.write_all(&self.preference.to_be_bytes())?;
-        self.flags.write_to(out)?;
-        self.services.write_to(out)?;
-        self.regexp.write_to(out)?;
-        self.replacement.write_to(&mut out.as_plain())
+        self.flags.write_to(out, options)?;
+        self.services.write_to(out, options)?;
+        self.regexp.write_to(out, options)?;
+        self.replacement
+            .write_to(out, &options.disable_compression())
     }
 }
 
@@ -107,9 +113,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(naptr.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(naptr
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let naptr = NAPTR::parse(&mut data[..].into());
+        let naptr = NAPTR::parse(&mut data[..].into(), &mut Default::default());
         assert!(naptr.is_ok());
         let naptr = naptr.unwrap();
 

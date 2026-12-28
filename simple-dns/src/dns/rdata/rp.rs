@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -29,21 +30,25 @@ impl RP<'_> {
 }
 
 impl<'a> WireParse<'a> for RP<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
-        let mbox = Name::parse(data)?;
-        let txt = Name::parse(data)?;
+        let mbox = Name::parse(data, options)?;
+        let txt = Name::parse(data, options)?;
 
         Ok(RP { mbox, txt })
     }
 }
 
 impl<'a> WireWrite<'a> for RP<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.mbox.write_to(out)?;
-        self.txt.write_to(out)
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.mbox.write_to(out, options)?;
+        self.txt.write_to(out, options)
     }
 }
 
@@ -70,9 +75,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(rp.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(rp
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let rp = RP::parse(&mut data[..].into());
+        let rp = RP::parse(&mut data[..].into(), &mut Default::default());
         assert!(rp.is_ok());
         let rp = rp.unwrap();
 
@@ -87,7 +94,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/RP.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::RP(rdata) => rdata,
             _ => unreachable!(),
         };

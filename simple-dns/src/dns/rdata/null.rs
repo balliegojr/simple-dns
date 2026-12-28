@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter, MAX_NULL_LENGTH},
     lib::Cow,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -45,7 +46,7 @@ impl<'a> NULL<'a> {
 }
 
 impl<'a> WireParse<'a> for NULL<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -54,7 +55,11 @@ impl<'a> WireParse<'a> for NULL<'a> {
 }
 
 impl<'a> WireWrite<'a> for NULL<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.data)
     }
 }

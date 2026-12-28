@@ -7,6 +7,7 @@ use crate::{
     },
     SimpleDnsError,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::MAX_CHARACTER_STRING_LENGTH;
 
@@ -74,7 +75,7 @@ impl<'a> TryFrom<CharacterString<'a>> for String {
 }
 
 impl<'a> WireParse<'a> for CharacterString<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -92,7 +93,11 @@ impl<'a> WireParse<'a> for CharacterString<'a> {
 }
 
 impl<'a> WireWrite<'a> for CharacterString<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&[self.data.len() as u8])?;
         out.write_all(&self.data)
     }
@@ -161,7 +166,10 @@ mod tests {
 
     #[test]
     fn parse() {
-        let c_string = CharacterString::parse(&mut BytesBuffer::new(b"\x0esome_long_text"));
+        let c_string = CharacterString::parse(
+            &mut BytesBuffer::new(b"\x0esome_long_text"),
+            &mut Default::default(),
+        );
         assert!(c_string.is_ok());
         let c_string = c_string.unwrap();
         assert_eq!(15, c_string.len());
@@ -172,7 +180,9 @@ mod tests {
     fn append_to_vec() {
         let mut out = Vec::new();
         let c_string = CharacterString::new("some_long_text".as_bytes()).unwrap();
-        c_string.write_to(&mut Plain(&mut out)).unwrap();
+        c_string
+            .write_to(&mut Plain(&mut out), &Default::default())
+            .unwrap();
 
         assert_eq!(b"\x0esome_long_text", &out[..]);
         assert_eq!(b"\x0esome_long_text", &out[..]);

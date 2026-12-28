@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::Ipv4Addr,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -18,7 +19,7 @@ impl RR for A {
 }
 
 impl<'a> WireParse<'a> for A {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -27,7 +28,11 @@ impl<'a> WireParse<'a> for A {
 }
 
 impl<'a> WireWrite<'a> for A {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.address.to_be_bytes())
     }
 }
@@ -71,9 +76,11 @@ mod tests {
         };
 
         let mut bytes = Vec::new();
-        assert!(a.write_to(&mut Plain(&mut bytes)).is_ok());
+        assert!(a
+            .write_to(&mut Plain(&mut bytes), &Default::default())
+            .is_ok());
 
-        let a = A::parse(&mut BytesBuffer::new(&bytes));
+        let a = A::parse(&mut BytesBuffer::new(&bytes), &mut Default::default());
         assert!(a.is_ok());
         let a = a.unwrap();
 
@@ -88,10 +95,13 @@ mod tests {
         let sample_a = std::fs::read("samples/zonefile/A.sample.A")?;
         let sample_ip: u32 = "26.3.0.103".parse::<Ipv4Addr>()?.into();
 
-        let sample_a_rdata = match ResourceRecord::parse(&mut BytesBuffer::new(&sample_a))?.rdata {
-            RData::A(a) => a,
-            _ => unreachable!(),
-        };
+        let sample_a_rdata =
+            match ResourceRecord::parse(&mut BytesBuffer::new(&sample_a), &mut Default::default())?
+                .rdata
+            {
+                RData::A(a) => a,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_a_rdata.address, sample_ip);
         Ok(())

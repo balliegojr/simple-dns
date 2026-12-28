@@ -1,4 +1,5 @@
 use super::WireWriter;
+use crate::WritingOptions;
 use crate::{
     dns::label::ExactLabels,
     lib::{BTreeEntry, BTreeMap, Seek, SeekFrom, Write},
@@ -60,12 +61,16 @@ impl<'a, W: Write + Seek> WireWriter<'a> for Compressed<'a, '_, W> {
         }
     }
 
-    fn write_rdata(&mut self, rdata: &'a crate::rdata::RData<'a>) -> crate::Result<()> {
+    fn write_rdata(
+        &mut self,
+        rdata: &'a crate::rdata::RData<'a>,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         // The length is only known after the names are compressed, so it is patched afterwards
         let len_position = self.writer.stream_position()?;
         self.write_all(&[0, 0])?;
 
-        rdata.write_to(self)?;
+        rdata.write_to(self, options)?;
         let end = self.writer.stream_position()?;
 
         self.writer.seek(SeekFrom::Start(len_position))?;

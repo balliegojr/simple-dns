@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -22,7 +23,7 @@ impl RR for DHCID<'_> {
 }
 
 impl<'a> WireParse<'a> for DHCID<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -39,7 +40,11 @@ impl<'a> WireParse<'a> for DHCID<'a> {
 }
 
 impl<'a> WireWrite<'a> for DHCID<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.identifier.to_be_bytes())?;
         out.write_all(&[self.digest_type])?;
         out.write_all(&self.digest)?;
@@ -83,9 +88,10 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        ds.write_to(&mut Plain(&mut data)).unwrap();
+        ds.write_to(&mut Plain(&mut data), &Default::default())
+            .unwrap();
 
-        let ds = DHCID::parse(&mut (&data[..]).into()).unwrap();
+        let ds = DHCID::parse(&mut (&data[..]).into(), &mut Default::default()).unwrap();
         assert_eq!(ds.identifier, 0);
         assert_eq!(ds.digest_type, 0);
         assert_eq!(ds.digest, Cow::Borrowed(&[0, 0, 0, 0]));
@@ -97,10 +103,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/DHCID.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::DHCID(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::DHCID(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.identifier, 0x0002);
         assert_eq!(sample_rdata.digest_type, 0x01);

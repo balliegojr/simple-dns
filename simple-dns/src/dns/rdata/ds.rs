@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -24,7 +25,7 @@ impl RR for DS<'_> {
 }
 
 impl<'a> WireParse<'a> for DS<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -43,7 +44,11 @@ impl<'a> WireParse<'a> for DS<'a> {
 }
 
 impl<'a> WireWrite<'a> for DS<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.key_tag.to_be_bytes())?;
         out.write_all(&[self.algorithm, self.digest_type])?;
         out.write_all(&self.digest)?;
@@ -91,8 +96,10 @@ mod tests {
             digest: Cow::Owned(digest),
         };
         let mut writer = Vec::new();
-        rdata.write_to(&mut Plain(&mut writer)).unwrap();
-        let rdata = DS::parse(&mut (&writer[..]).into()).unwrap();
+        rdata
+            .write_to(&mut Plain(&mut writer), &Default::default())
+            .unwrap();
+        let rdata = DS::parse(&mut (&writer[..]).into(), &mut Default::default()).unwrap();
         assert_eq!(rdata.key_tag, key_tag);
         assert_eq!(rdata.algorithm, algorithm);
         assert_eq!(rdata.digest_type, digest_type);
@@ -105,10 +112,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/DS.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::DS(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::DS(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.algorithm, 5);
         assert_eq!(sample_rdata.digest_type, 1);

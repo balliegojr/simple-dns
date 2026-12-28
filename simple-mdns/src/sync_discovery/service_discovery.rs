@@ -1,4 +1,4 @@
-use simple_dns::{rdata::RData, Name, Packet, Question, CLASS, TYPE};
+use simple_dns::{rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TYPE};
 
 use std::{
     collections::HashSet,
@@ -217,7 +217,7 @@ impl ServiceDiscovery {
 
         if !packet.answers.is_empty()
             && packet
-                .build_bytes_vec_compressed()
+                .build_bytes_vec_with(WritingOptions::default().mdns().with_compression())
                 .map(|bytes| {
                     send_packet(
                         &self.sender_socket,
@@ -254,7 +254,7 @@ impl ServiceDiscovery {
                 }
             };
 
-            match Packet::parse(&recv_buffer[..count]) {
+            match crate::parse_packet(&recv_buffer[..count]) {
                 Ok(packet) => {
                     if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
                         add_response_to_resources(
@@ -267,7 +267,9 @@ impl ServiceDiscovery {
                     } else {
                         match crate::build_reply(packet, &resources.read().unwrap()) {
                             Some((reply_packet, unicast_response)) => {
-                                let reply = match reply_packet.build_bytes_vec_compressed() {
+                                let reply = match reply_packet.build_bytes_vec_with(
+                                    WritingOptions::default().mdns().with_compression(),
+                                ) {
                                     Ok(reply) => reply,
                                     Err(err) => {
                                         log::error!("Failed to build reply {err}");
@@ -315,7 +317,11 @@ fn query_service_instances(
         false,
     ));
 
-    send_packet(socket, &packet.build_bytes_vec_compressed()?, address);
+    send_packet(
+        socket,
+        &packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
+        address,
+    );
 
     Ok(())
 }

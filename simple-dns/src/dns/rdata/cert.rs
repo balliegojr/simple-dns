@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -24,7 +25,7 @@ impl RR for CERT<'_> {
 }
 
 impl<'a> WireParse<'a> for CERT<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -43,7 +44,11 @@ impl<'a> WireParse<'a> for CERT<'a> {
 }
 
 impl<'a> WireWrite<'a> for CERT<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.type_code.to_be_bytes())?;
         out.write_all(&self.key_tag.to_be_bytes())?;
         out.write_all(&[self.algorithm])?;
@@ -93,8 +98,10 @@ mod tests {
             certificate: Cow::Owned(certificate),
         };
         let mut writer = Vec::new();
-        rdata.write_to(&mut Plain(&mut writer)).unwrap();
-        let rdata = CERT::parse(&mut (&writer[..]).into()).unwrap();
+        rdata
+            .write_to(&mut Plain(&mut writer), &Default::default())
+            .unwrap();
+        let rdata = CERT::parse(&mut (&writer[..]).into(), &mut Default::default()).unwrap();
         assert_eq!(rdata.type_code, type_code);
         assert_eq!(rdata.key_tag, key_tag);
         assert_eq!(rdata.algorithm, algorithm);
@@ -107,10 +114,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/CERT.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::CERT(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::CERT(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.type_code, 3);
         assert_eq!(sample_rdata.key_tag, 0);

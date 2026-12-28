@@ -2,7 +2,8 @@
 //! Contains RData implementations
 
 use crate::{
-    bytes_buffer::BytesBuffer, CharacterString, Name, Wire, WireParse, WireWrite, WireWriter,
+    bytes_buffer::BytesBuffer, CharacterString, Name, ParsingOptions, Wire, WireParse, WireWrite,
+    WireWriter, WritingOptions,
 };
 
 use core::fmt::Debug;
@@ -99,6 +100,12 @@ pub use nsec::{NsecTypeBitMap, NSEC};
 
 mod dhcid;
 pub use dhcid::DHCID;
+
+mod dname;
+pub use dname::DNAME;
+
+mod px;
+pub use px::PX;
 
 pub(crate) trait RR {
     const TYPE_CODE: u16;
@@ -201,6 +208,8 @@ macros::rdata_enum! {
     DS<'a>,
     NSEC<'a>,
     DHCID<'a>,
+    DNAME<'a>,
+    PX<'a>,
 }
 
 /*
@@ -221,8 +230,6 @@ NSEC3PARAM - RFC 5155
 NSEC3      - RFC 5155
 
 TLSA       - RFC 6698
-
-DNAME      - RFC 6672
 
 OPENPGPKEY - RFC 7929
 

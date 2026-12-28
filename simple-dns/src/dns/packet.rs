@@ -6,6 +6,7 @@ use crate::{
     rdata::OPT,
     RCODE,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 /// Represents a DNS message packet
 ///
@@ -113,6 +114,9 @@ impl<'a> Packet<'a> {
 
     /// Parses a packet from a slice of bytes
     ///
+    /// The packet is read as DNS, use [`Packet::parse_with`] for mDNS. A query with more than one
+    /// question fails with [`SimpleDnsError::TooManyQuestions`](crate::SimpleDnsError::TooManyQuestions).
+    ///
     /// Fails with [`SimpleDnsError::NameDecodeLimitExceeded`] when the names follow more than 4
     /// compression pointers per byte of the packet, counted across all names. Labels are not
     /// counted.
@@ -123,26 +127,35 @@ impl<'a> Packet<'a> {
     /// [`SimpleDnsError::NameDecodeLimitExceeded`]: crate::SimpleDnsError::NameDecodeLimitExceeded
     /// [`SimpleDnsError::InvalidDnsPacket`]: crate::SimpleDnsError::InvalidDnsPacket
     pub fn parse(data: &'a [u8]) -> crate::Result<Self> {
-        const MAX_POINTERS_PER_BYTE: usize = 4;
-        Self::parse_with_pointer_budget(data, data.len().saturating_mul(MAX_POINTERS_PER_BYTE))
+        Self::parse_with(
+            data,
+            ParsingOptions::default().with_derived_budget(data.len()),
+        )
     }
 
-    /// Parses a packet, following at most `budget` compression pointers across all names
+    /// Parses a packet according to `options`
     ///
-    /// Use this for a tighter limit than [`Packet::parse`] applies when the expected packets are
-    /// small. Fails with [`SimpleDnsError::NameDecodeLimitExceeded`] when the names need more.
-    /// Labels are not counted, and the per name limits of [`Packet::parse`] apply too.
+    /// The pointer budget is used as given: the default is [`u32::MAX`], while [`Packet::parse`]
+    /// limits it to 4 pointers per byte of the packet. Fails with
+    /// [`SimpleDnsError::NameDecodeLimitExceeded`] when the names need more. Labels are not
+    /// counted, and the per name limits of [`Packet::parse`] apply too.
     ///
     /// [`SimpleDnsError::NameDecodeLimitExceeded`]: crate::SimpleDnsError::NameDecodeLimitExceeded
-    pub fn parse_with_pointer_budget(data: &'a [u8], budget: usize) -> crate::Result<Self> {
-        let mut data = BytesBuffer::with_budget(data, budget);
-        let mut header = Header::parse(&mut data)?;
+    pub fn parse_with(data: &'a [u8], mut options: ParsingOptions) -> crate::Result<Self> {
+        let options = &mut options;
+        let mut data = BytesBuffer::new(data);
+        let mut header = Header::parse(&mut data, options)?;
 
-        let questions = Self::parse_section(&mut data, header.questions)?;
-        let answers = Self::parse_section(&mut data, header.answers)?;
-        let name_servers = Self::parse_section(&mut data, header.name_servers)?;
+        // RFC 9619, mDNS allows several questions
+        if !options.mdns && header.opcode == OPCODE::StandardQuery && header.questions > 1 {
+            return Err(crate::SimpleDnsError::TooManyQuestions);
+        }
+
+        let questions = Self::parse_section(&mut data, header.questions, options)?;
+        let answers = Self::parse_section(&mut data, header.answers, options)?;
+        let name_servers = Self::parse_section(&mut data, header.name_servers, options)?;
         let mut additional_records: Vec<ResourceRecord> =
-            Self::parse_section(&mut data, header.additional_records)?;
+            Self::parse_section(&mut data, header.additional_records, options)?;
 
         header.extract_info_from_opt_rr(
             additional_records
@@ -163,6 +176,7 @@ impl<'a> Packet<'a> {
     fn parse_section<T: WireParse<'a>>(
         data: &mut BytesBuffer<'a>,
         items_count: u16,
+        options: &mut ParsingOptions,
     ) -> crate::Result<Vec<T>> {
         // Prevents unnecessary memory allocation for poorly formated or empty packets trying to
         // trigger OOM with count = u16::MAX
@@ -171,7 +185,7 @@ impl<'a> Packet<'a> {
             Vec::with_capacity(ITEMS_INITIAL_CAPACITY.min(items_count as usize));
 
         for _ in 0..items_count {
-            section_items.push(T::parse(data)?);
+            section_items.push(T::parse(data, options)?);
         }
 
         Ok(section_items)
@@ -188,67 +202,95 @@ impl<'a> Packet<'a> {
     }
 
     /// Creates a new [Vec`<u8>`](`Vec<T>`) and write the contents of this package in wire format
-    /// with compression enabled
-    ///
-    /// Names are only compressed against byte-identical names. Names that are equal under DNS
-    /// case-insensitive comparison but differ in casing (`Foo.local` and `foo.local`) are written
-    /// in full, so the casing of every name is preserved when the packet is parsed again.
+    /// according to `options`
     ///
     /// This call will allocate a `Vec<u8>` of 900 bytes, which is enough for a jumbo UDP packet
-    pub fn build_bytes_vec_compressed(&self) -> crate::Result<Vec<u8>> {
+    pub fn build_bytes_vec_with(&self, options: WritingOptions) -> crate::Result<Vec<u8>> {
         let mut out = crate::lib::Cursor::new(Vec::with_capacity(900));
-        self.write_compressed_to(&mut out)?;
+        self.write_to_with(&mut out, options)?;
 
         Ok(out.into_inner())
     }
 
+    /// Creates a new [Vec`<u8>`](`Vec<T>`) and write the contents of this package in wire format
+    /// with compression enabled
+    ///
+    /// This call will allocate a `Vec<u8>` of 900 bytes, which is enough for a jumbo UDP packet
+    #[deprecated(
+        note = "use `Packet::build_bytes_vec_with` with `WritingOptions::with_compression`"
+    )]
+    pub fn build_bytes_vec_compressed(&self) -> crate::Result<Vec<u8>> {
+        self.build_bytes_vec_with(WritingOptions::default().with_compression())
+    }
+
     /// Write the contents of this package in wire format into the provided writer
     pub fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        self.write_sections(&mut Plain(out))
+        self.write_sections(&mut Plain(out), &WritingOptions::default())
+    }
+
+    /// Write the contents of this package in wire format into the provided writer, according to
+    /// `options`
+    ///
+    /// When compression is enabled, the packet must start at position zero of the writer. Names
+    /// are only compressed against byte-identical names. Names that are equal under DNS
+    /// case-insensitive comparison but differ in casing (`Foo.local` and `foo.local`) are written
+    /// in full, so the casing of every name is preserved when the packet is parsed again.
+    pub fn write_to_with<T: Write + Seek>(
+        &self,
+        out: &mut T,
+        options: WritingOptions,
+    ) -> crate::Result<()> {
+        if options.compression {
+            self.write_sections(&mut Compressed::new(out), &options)
+        } else {
+            self.write_sections(&mut Plain(out), &options)
+        }
     }
 
     /// Write the contents of this package in wire format with enabled compression into the provided writer
-    ///
-    /// Names are only compressed against byte-identical names. Names that are equal under DNS
-    /// case-insensitive comparison but differ in casing (`Foo.local` and `foo.local`) are written
-    /// in full, so the casing of every name is preserved when the packet is parsed again.
+    #[deprecated(note = "use `Packet::write_to_with` with `WritingOptions::with_compression`")]
     pub fn write_compressed_to<T: Write + Seek>(&self, out: &mut T) -> crate::Result<()> {
-        self.write_sections(&mut Compressed::new(out))
+        self.write_to_with(out, WritingOptions::default().with_compression())
     }
 
-    fn write_sections<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.write_header(out)?;
+    fn write_sections<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.write_header(out, options)?;
 
         for e in &self.questions {
-            e.write_to(out)?;
+            e.write_to(out, options)?;
         }
         for e in &self.answers {
-            e.write_to(out)?;
+            e.write_to(out, options)?;
         }
         for e in &self.name_servers {
-            e.write_to(out)?;
+            e.write_to(out, options)?;
         }
 
         // The OPT record is built on the fly and its name is the root, nothing to compress
         if let Some(rr) = self.header.opt_rr() {
-            rr.write_to(&mut Plain(out))?;
+            rr.write_to(&mut Plain(out), options)?;
         }
 
         for e in &self.additional_records {
-            e.write_to(out)?;
+            e.write_to(out, options)?;
         }
 
         out.flush()?;
         Ok(())
     }
 
-    fn write_header<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+    fn write_header<T: Write>(&self, out: &mut T, options: &WritingOptions) -> crate::Result<()> {
         self.header.write_to(
             out,
             self.questions.len() as u16,
             self.answers.len() as u16,
             self.name_servers.len() as u16,
             self.additional_records.len() as u16 + u16::from(self.header.opt.is_some()),
+            options,
         )
     }
 }
@@ -283,14 +325,19 @@ mod tests {
         }
 
         let expected = if compressed {
-            packet.build_bytes_vec_compressed().unwrap()
+            packet
+                .build_bytes_vec_with(WritingOptions::default().with_compression())
+                .unwrap()
         } else {
             packet.build_bytes_vec().unwrap()
         };
         for capacity in [0, 12, expected.len() - 1, expected.len()] {
             let mut output = vec![0xa5; capacity];
             let result = if compressed {
-                packet.write_compressed_to(&mut Cursor::new(&mut output[..]))
+                packet.write_to_with(
+                    &mut Cursor::new(&mut output[..]),
+                    WritingOptions::default().with_compression(),
+                )
             } else {
                 packet.write_to(&mut output.as_mut_slice())
             };
@@ -300,7 +347,7 @@ mod tests {
             } else {
                 result.unwrap();
                 assert_eq!(output, expected);
-                let parsed = Packet::parse(&output).unwrap();
+                let parsed = Packet::parse_with(&output, ParsingOptions::default().mdns()).unwrap();
                 assert_eq!(parsed.questions.len(), packet.questions.len());
                 for (actual, expected) in parsed.questions.iter().zip(&packet.questions) {
                     assert_eq!(actual.qname, expected.qname);
@@ -338,7 +385,7 @@ mod tests {
 
         let query = query.build_bytes_vec().unwrap();
 
-        let parsed = Packet::parse(&query);
+        let parsed = Packet::parse_with(&query, ParsingOptions::default().mdns());
         assert!(parsed.is_ok());
 
         let parsed = parsed.unwrap();

@@ -4,6 +4,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     CharacterString, Name,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -131,18 +132,18 @@ impl<'a> SVCB<'a> {
 }
 
 impl<'a> WireParse<'a> for SVCB<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let priority = data.get_u16()?;
 
-        let target = Name::parse(data)?;
+        let target = Name::parse(data, options)?;
         let mut params = BTreeMap::new();
 
         let mut previous_key: Option<u16> = None;
         while data.has_remaining() {
-            let param = SVCParam::parse(data)?;
+            let param = SVCParam::parse(data, options)?;
             let key = param.key_code();
 
             if let Some(p_key) = previous_key {
@@ -163,12 +164,16 @@ impl<'a> WireParse<'a> for SVCB<'a> {
 }
 
 impl<'a> WireWrite<'a> for SVCB<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.priority.to_be_bytes())?;
         // RFC9460 §2.2 specifically mentions the TargetName is *uncompressed*.
-        self.target.write_to(&mut out.as_plain())?;
+        self.target.write_to(out, &options.disable_compression())?;
         for param in self.params.values() {
-            param.write_to(out)?;
+            param.write_to(out, options)?;
         }
         Ok(())
     }
@@ -252,7 +257,7 @@ impl SVCParam<'_> {
 }
 
 impl<'a> WireParse<'a> for SVCParam<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -271,7 +276,7 @@ impl<'a> WireParse<'a> for SVCParam<'a> {
             1 => {
                 let mut alpns = Vec::new();
                 while data.has_remaining() {
-                    alpns.push(CharacterString::parse(&mut data)?);
+                    alpns.push(CharacterString::parse(&mut data, options)?);
                 }
                 Ok(SVCParam::Alpn(alpns))
             }
@@ -309,7 +314,11 @@ impl<'a> WireParse<'a> for SVCParam<'a> {
 }
 
 impl<'a> WireWrite<'a> for SVCParam<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.key_code().to_be_bytes())?;
         out.write_all(&(self.len() as u16 - 4).to_be_bytes())?;
 
@@ -321,7 +330,7 @@ impl<'a> WireWrite<'a> for SVCParam<'a> {
             }
             SVCParam::Alpn(alpns) => {
                 for alpn in alpns.iter() {
-                    alpn.write_to(out)?;
+                    alpn.write_to(out, options)?;
                 }
             }
             SVCParam::NoDefaultAlpn => {}
@@ -384,7 +393,12 @@ mod tests {
         // Copy of the answer from `dig crypto.cloudflare.com -t HTTPS`.
         let sample_file = std::fs::read("samples/zonefile/HTTPS.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::HTTPS(rdata) => rdata,
             _ => unreachable!(),
         };
@@ -482,10 +496,11 @@ mod tests {
 
         for (name, expected_bytes, svcb) in tests {
             let mut data = Vec::new();
-            svcb.write_to(&mut Plain(&mut data)).unwrap();
+            svcb.write_to(&mut Plain(&mut data), &Default::default())
+                .unwrap();
             assert_eq!(expected_bytes, &data, "Test {name}");
 
-            let svcb2 = SVCB::parse(&mut data[..].into()).unwrap();
+            let svcb2 = SVCB::parse(&mut data[..].into(), &mut Default::default()).unwrap();
             assert_eq!(svcb, &svcb2, "Test {name}");
         }
     }
