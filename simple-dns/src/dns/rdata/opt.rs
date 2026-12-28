@@ -1,9 +1,8 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{header::Header, WireFormat},
+    dns::{header::Header, Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
     lib::Vec,
-    lib::Write,
     RCODE,
 };
 
@@ -42,9 +41,7 @@ impl RR for OPT<'_> {
     const TYPE_CODE: u16 = 41;
 }
 
-impl<'a> WireFormat<'a> for OPT<'a> {
-    const MINIMUM_LEN: usize = 10;
-
+impl<'a> WireParse<'a> for OPT<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -80,8 +77,10 @@ impl<'a> WireFormat<'a> for OPT<'a> {
             flags,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for OPT<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         for code in self.opt_codes.iter() {
             out.write_all(&code.code.to_be_bytes())?;
             out.write_all(&(code.data.len() as u16).to_be_bytes())?;
@@ -90,6 +89,10 @@ impl<'a> WireFormat<'a> for OPT<'a> {
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for OPT<'a> {
+    const MINIMUM_LEN: usize = 10;
 
     fn len(&self) -> usize {
         self.opt_codes.iter().map(|o| o.data.len() + 4).sum()
@@ -159,6 +162,7 @@ impl OPTCode<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::vec;
     use crate::{rdata::RData, Name, ResourceRecord};
 
@@ -180,7 +184,7 @@ mod tests {
 
         let mut data = Vec::new();
         let rr = header.opt_rr().unwrap();
-        rr.write_to(&mut data).unwrap();
+        rr.write_to(&mut Plain(&mut data)).unwrap();
         assert_eq!(data.len(), rr.len());
         data
     }
@@ -273,7 +277,7 @@ mod tests {
             rdata: RData::OPT(opt),
         };
         let mut data = Vec::new();
-        opt_rr.write_to(&mut data).unwrap();
+        opt_rr.write_to(&mut Plain(&mut data)).unwrap();
         // Root name (1) + TYPE (2) + CLASS/UDP size (2) + TTL (4) + RDLENGTH (2)
         assert_eq!(&[0x01, 0x02, 0x00, 0x00], &data[5..9]);
     }

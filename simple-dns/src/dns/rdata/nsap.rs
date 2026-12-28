@@ -1,4 +1,7 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Write};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+};
 
 use super::RR;
 
@@ -37,9 +40,7 @@ impl NSAP {
     }
 }
 
-impl<'a> WireFormat<'a> for NSAP {
-    const MINIMUM_LEN: usize = 20;
-
+impl<'a> WireParse<'a> for NSAP {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -71,8 +72,10 @@ impl<'a> WireFormat<'a> for NSAP {
             sel,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for NSAP {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&[self.afi.to_be()])?;
         out.write_all(&self.idi.to_be_bytes())?;
         out.write_all(&[self.dfi.to_be()])?;
@@ -87,8 +90,13 @@ impl<'a> WireFormat<'a> for NSAP {
     }
 }
 
+impl<'a> Wire<'a> for NSAP {
+    const MINIMUM_LEN: usize = 20;
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     use super::*;
@@ -108,7 +116,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(nsap.write_to(&mut data).is_ok());
+        assert!(nsap.write_to(&mut Plain(&mut data)).is_ok());
         assert_eq!(20, data.len());
 
         let nsap = NSAP::parse(&mut data[..].into());

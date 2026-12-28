@@ -1,4 +1,8 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Write, SimpleDnsError};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    SimpleDnsError,
+};
 
 use super::RR;
 
@@ -32,9 +36,7 @@ impl LOC {
     }
 }
 
-impl<'a> WireFormat<'a> for LOC {
-    const MINIMUM_LEN: usize = 16;
-
+impl<'a> WireParse<'a> for LOC {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -61,8 +63,10 @@ impl<'a> WireFormat<'a> for LOC {
             altitude,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for LOC {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         if self.version != 0 {
             return Err(SimpleDnsError::InvalidDnsPacket);
         }
@@ -81,9 +85,14 @@ impl<'a> WireFormat<'a> for LOC {
     }
 }
 
+impl<'a> Wire<'a> for LOC {
+    const MINIMUM_LEN: usize = 16;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     #[test]
@@ -99,7 +108,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(loc.write_to(&mut data).is_ok());
+        assert!(loc.write_to(&mut Plain(&mut data)).is_ok());
 
         let loc = LOC::parse(&mut (&data[..]).into());
         assert!(loc.is_ok());

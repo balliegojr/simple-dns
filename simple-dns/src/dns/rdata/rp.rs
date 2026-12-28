@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{Name, WireFormat},
-    lib::{Seek, Write},
+    dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -29,8 +28,7 @@ impl RP<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for RP<'a> {
-    const MINIMUM_LEN: usize = 0;
+impl<'a> WireParse<'a> for RP<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -40,20 +38,17 @@ impl<'a> WireFormat<'a> for RP<'a> {
 
         Ok(RP { mbox, txt })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for RP<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         self.mbox.write_to(out)?;
         self.txt.write_to(out)
     }
+}
 
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        self.mbox.write_compressed_to(out, name_refs)?;
-        self.txt.write_compressed_to(out, name_refs)
-    }
+impl<'a> Wire<'a> for RP<'a> {
+    const MINIMUM_LEN: usize = 0;
 
     fn len(&self) -> usize {
         self.txt.len() + self.mbox.len()
@@ -62,6 +57,7 @@ impl<'a> WireFormat<'a> for RP<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
 
     use super::*;
     use crate::lib::{ToString, Vec};
@@ -74,7 +70,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(rp.write_to(&mut data).is_ok());
+        assert!(rp.write_to(&mut Plain(&mut data)).is_ok());
 
         let rp = RP::parse(&mut data[..].into());
         assert!(rp.is_ok());

@@ -1,9 +1,9 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::WireFormat,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::{
         fmt::{Debug, Display, Formatter},
-        Cow, String, ToString, TryFrom, Write,
+        Cow, String, ToString, TryFrom,
     },
     SimpleDnsError,
 };
@@ -73,9 +73,7 @@ impl<'a> TryFrom<CharacterString<'a>> for String {
     }
 }
 
-impl<'a> WireFormat<'a> for CharacterString<'a> {
-    const MINIMUM_LEN: usize = 1;
-
+impl<'a> WireParse<'a> for CharacterString<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -91,11 +89,17 @@ impl<'a> WireFormat<'a> for CharacterString<'a> {
             data: Cow::Borrowed(data),
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for CharacterString<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&[self.data.len() as u8])?;
         out.write_all(&self.data)
     }
+}
+
+impl<'a> Wire<'a> for CharacterString<'a> {
+    const MINIMUM_LEN: usize = 1;
 
     fn len(&self) -> usize {
         self.data.len() + Self::MINIMUM_LEN
@@ -141,6 +145,7 @@ impl Debug for CharacterString<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     #[test]
@@ -167,7 +172,7 @@ mod tests {
     fn append_to_vec() {
         let mut out = Vec::new();
         let c_string = CharacterString::new("some_long_text".as_bytes()).unwrap();
-        c_string.write_to(&mut out).unwrap();
+        c_string.write_to(&mut Plain(&mut out)).unwrap();
 
         assert_eq!(b"\x0esome_long_text", &out[..]);
         assert_eq!(b"\x0esome_long_text", &out[..]);

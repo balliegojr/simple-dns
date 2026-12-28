@@ -1,8 +1,7 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{WireFormat, MAX_NULL_LENGTH},
+    dns::{Wire, WireParse, WireWrite, WireWriter, MAX_NULL_LENGTH},
     lib::Cow,
-    lib::Write,
 };
 
 use super::RR;
@@ -45,18 +44,23 @@ impl<'a> NULL<'a> {
     }
 }
 
-impl<'a> WireFormat<'a> for NULL<'a> {
-    const MINIMUM_LEN: usize = 0;
+impl<'a> WireParse<'a> for NULL<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
     {
         Self::new(data.get_remaining())
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for NULL<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.data)
     }
+}
+
+impl<'a> Wire<'a> for NULL<'a> {
+    const MINIMUM_LEN: usize = 0;
 
     fn len(&self) -> usize {
         self.length as usize

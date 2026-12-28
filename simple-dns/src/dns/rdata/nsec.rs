@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::WireFormat,
-    lib::Write,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::{BTreeMap, Cow, Vec},
     Name,
 };
@@ -30,8 +29,7 @@ impl RR for NSEC<'_> {
     const TYPE_CODE: u16 = 47;
 }
 
-impl<'a> WireFormat<'a> for NSEC<'a> {
-    const MINIMUM_LEN: usize = 0;
+impl<'a> WireParse<'a> for NSEC<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -68,9 +66,11 @@ impl<'a> WireFormat<'a> for NSEC<'a> {
             type_bit_maps,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        self.next_name.write_to(out)?;
+impl<'a> WireWrite<'a> for NSEC<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+        self.next_name.write_to(&mut out.as_plain())?;
 
         let mut sorted = self.type_bit_maps.clone();
         sorted.sort_by_key(|a| a.window_block);
@@ -83,6 +83,10 @@ impl<'a> WireFormat<'a> for NSEC<'a> {
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for NSEC<'a> {
+    const MINIMUM_LEN: usize = 0;
 
     fn len(&self) -> usize {
         // To calculate the len it is necessary to get the len of all the bitmaps in the nsec record
@@ -195,6 +199,7 @@ impl<'a> NSEC<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
 
     use super::*;
     use crate::lib::vec;
@@ -209,7 +214,7 @@ mod tests {
             }],
         };
         let mut data = Vec::new();
-        nsec.write_to(&mut data).unwrap();
+        nsec.write_to(&mut Plain(&mut data)).unwrap();
 
         let nsec = NSEC::parse(&mut data[..].into()).unwrap();
         assert_eq!(nsec.next_name, Name::new("host.example.com.").unwrap());
@@ -235,7 +240,7 @@ mod tests {
         };
 
         let mut buffer = Vec::new();
-        nsec.write_to(&mut buffer).unwrap();
+        nsec.write_to(&mut Plain(&mut buffer)).unwrap();
         assert_eq!(buffer.len(), nsec.len());
     }
 
@@ -288,5 +293,14 @@ mod tests {
 
         assert_eq!(u16::from(crate::CLASS::IN), 1);
         assert_eq!(u16::from(crate::CLASS::CS), 2);
+    }
+
+    #[test]
+    fn nsec_next_name_is_not_compressed() {
+        use crate::dns::wire::test_utils::assert_name_is_not_compressed;
+
+        let name = Name::new_unchecked("host.example.com");
+        let rdata = NSEC::from_types(name.clone(), &[crate::TYPE::A]);
+        assert_name_is_not_compressed(&rdata, &name);
     }
 }

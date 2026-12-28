@@ -1,7 +1,7 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{CharacterString, WireFormat},
-    lib::{Cow, Write},
+    dns::{CharacterString, Wire, WireParse, WireWrite, WireWriter},
+    lib::Cow,
 };
 
 use super::RR;
@@ -34,9 +34,7 @@ impl CAA<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for CAA<'a> {
-    const MINIMUM_LEN: usize = 1;
-
+impl<'a> WireParse<'a> for CAA<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -48,14 +46,20 @@ impl<'a> WireFormat<'a> for CAA<'a> {
 
         Ok(Self { flag, tag, value })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for CAA<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.flag.to_be_bytes())?;
         self.tag.write_to(out)?;
         //FIXME: add quotes if the value is not already quoted
         out.write_all(&self.value)?;
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for CAA<'a> {
+    const MINIMUM_LEN: usize = 1;
 
     fn len(&self) -> usize {
         self.tag.len() + self.value.len() + Self::MINIMUM_LEN
@@ -65,6 +69,7 @@ impl<'a> WireFormat<'a> for CAA<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::{ToString, Vec};
 
     #[test]
@@ -76,7 +81,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(caa.write_to(&mut data).is_ok());
+        assert!(caa.write_to(&mut Plain(&mut data)).is_ok());
 
         let caa = CAA::parse(&mut (&data[..]).into());
         assert!(caa.is_ok());

@@ -1,7 +1,7 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::WireFormat,
-    lib::{Ipv6Addr, Write},
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    lib::Ipv6Addr,
 };
 
 use super::RR;
@@ -17,19 +17,23 @@ impl RR for AAAA {
     const TYPE_CODE: u16 = 28;
 }
 
-impl WireFormat<'_> for AAAA {
-    const MINIMUM_LEN: usize = 16;
-
+impl WireParse<'_> for AAAA {
     fn parse(data: &mut BytesBuffer) -> crate::Result<Self>
     where
         Self: Sized,
     {
         data.get_u128().map(|address| Self { address })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for AAAA {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.address.to_be_bytes())
     }
+}
+
+impl Wire<'_> for AAAA {
+    const MINIMUM_LEN: usize = 16;
 }
 
 impl AAAA {
@@ -53,6 +57,7 @@ impl From<AAAA> for Ipv6Addr {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::FromStr;
     use crate::lib::Vec;
 
@@ -66,7 +71,7 @@ mod tests {
         };
 
         let mut bytes = Vec::new();
-        assert!(aaaa.write_to(&mut bytes).is_ok());
+        assert!(aaaa.write_to(&mut Plain(&mut bytes)).is_ok());
 
         let aaaa = AAAA::parse(&mut BytesBuffer::new(&bytes));
         assert!(aaaa.is_ok());

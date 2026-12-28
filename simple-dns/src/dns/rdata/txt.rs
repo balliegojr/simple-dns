@@ -1,7 +1,6 @@
 use crate::CharacterString;
 use crate::{
-    dns::{WireFormat, MAX_CHARACTER_STRING_LENGTH},
-    lib::Write,
+    dns::{Wire, WireParse, WireWrite, WireWriter, MAX_CHARACTER_STRING_LENGTH},
     lib::{vec, FromUtf8Error, String, Vec},
 };
 
@@ -224,9 +223,7 @@ impl<'a> TryFrom<TXT<'a>> for String {
     }
 }
 
-impl<'a> WireFormat<'a> for TXT<'a> {
-    const MINIMUM_LEN: usize = 1;
-
+impl<'a> WireParse<'a> for TXT<'a> {
     fn parse(data: &mut crate::bytes_buffer::BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -242,16 +239,10 @@ impl<'a> WireFormat<'a> for TXT<'a> {
 
         Ok(Self { strings, size })
     }
+}
 
-    fn len(&self) -> usize {
-        if self.strings.is_empty() {
-            Self::MINIMUM_LEN
-        } else {
-            self.size
-        }
-    }
-
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for TXT<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         if self.strings.is_empty() {
             out.write_all(&[0])?;
         } else {
@@ -263,9 +254,22 @@ impl<'a> WireFormat<'a> for TXT<'a> {
     }
 }
 
+impl<'a> Wire<'a> for TXT<'a> {
+    const MINIMUM_LEN: usize = 1;
+
+    fn len(&self) -> usize {
+        if self.strings.is_empty() {
+            Self::MINIMUM_LEN
+        } else {
+            self.size
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::Error;
 
     #[test]
@@ -275,7 +279,7 @@ mod tests {
             .with_char_string("version=0.1".try_into()?)
             .with_char_string("proto=123".try_into()?);
 
-        txt.write_to(&mut out)?;
+        txt.write_to(&mut Plain(&mut out))?;
         assert_eq!(out.len(), txt.len());
 
         let txt2 = TXT::parse(&mut out[..].into())?;
@@ -351,7 +355,7 @@ mod tests {
         let txt: TXT = string.as_str().try_into()?;
 
         let mut bytes = Vec::new();
-        assert!(txt.write_to(&mut bytes).is_ok());
+        assert!(txt.write_to(&mut Plain(&mut bytes)).is_ok());
 
         let parsed_txt = TXT::parse(&mut bytes[..].into())?;
         let parsed_string: String = parsed_txt.try_into()?;

@@ -18,7 +18,7 @@ macro_rules! check_bind9 {
         let parsed = simple_dns::testing::parse::<$ty>(&bytes);
         assert_eq!($rdata, parsed, "parsed data differ");
 
-        let parsed_bytes = simple_dns::testing::get_bytes(parsed);
+        let parsed_bytes = simple_dns::testing::get_bytes(&parsed);
 
         let text_rpr = crate::wire_to_text(&parsed_bytes, CLASS::IN as u16, type_code);
         assert_eq!(*$text_comp, text_rpr, "text representation differ");

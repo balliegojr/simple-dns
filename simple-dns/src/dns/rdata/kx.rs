@@ -1,4 +1,8 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Write, Name};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    Name,
+};
 
 use super::RR;
 
@@ -15,9 +19,7 @@ impl RR for KX<'_> {
     const TYPE_CODE: u16 = 36;
 }
 
-impl<'a> WireFormat<'a> for KX<'a> {
-    const MINIMUM_LEN: usize = 2;
-
+impl<'a> WireParse<'a> for KX<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -29,12 +31,18 @@ impl<'a> WireFormat<'a> for KX<'a> {
             exchanger,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for KX<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.preference.to_be_bytes())?;
-        self.exchanger.write_to(out)?;
+        self.exchanger.write_to(&mut out.as_plain())?;
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for KX<'a> {
+    const MINIMUM_LEN: usize = 2;
 
     fn len(&self) -> usize {
         self.exchanger.len() + Self::MINIMUM_LEN
@@ -53,6 +61,7 @@ impl KX<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     use super::*;
@@ -65,7 +74,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        kx.write_to(&mut data).unwrap();
+        kx.write_to(&mut Plain(&mut data)).unwrap();
 
         let kx = KX::parse(&mut (&data[..]).into()).unwrap();
         assert_eq!(kx.preference, 5);
@@ -87,5 +96,17 @@ mod tests {
         assert_eq!(sample_rdata.exchanger, Name::new("example.com.")?);
 
         Ok(())
+    }
+
+    #[test]
+    fn kx_exchanger_is_not_compressed() {
+        use crate::dns::wire::test_utils::assert_name_is_not_compressed;
+
+        let name = Name::new_unchecked("host.example.com");
+        let rdata = KX {
+            preference: 1,
+            exchanger: name.clone(),
+        };
+        assert_name_is_not_compressed(&rdata, &name);
     }
 }

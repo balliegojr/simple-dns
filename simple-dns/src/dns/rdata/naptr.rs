@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{CharacterString, Name, WireFormat},
-    lib::Write,
+    dns::{CharacterString, Name, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -44,9 +43,7 @@ impl NAPTR<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for NAPTR<'a> {
-    const MINIMUM_LEN: usize = 4;
-
+impl<'a> WireParse<'a> for NAPTR<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -67,15 +64,21 @@ impl<'a> WireFormat<'a> for NAPTR<'a> {
             replacement,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for NAPTR<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.order.to_be_bytes())?;
         out.write_all(&self.preference.to_be_bytes())?;
         self.flags.write_to(out)?;
         self.services.write_to(out)?;
         self.regexp.write_to(out)?;
-        self.replacement.write_to(out)
+        self.replacement.write_to(&mut out.as_plain())
     }
+}
+
+impl<'a> Wire<'a> for NAPTR<'a> {
+    const MINIMUM_LEN: usize = 4;
 
     fn len(&self) -> usize {
         self.flags.len()
@@ -89,6 +92,7 @@ impl<'a> WireFormat<'a> for NAPTR<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::{ToString, Vec};
 
     #[test]
@@ -103,7 +107,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(naptr.write_to(&mut data).is_ok());
+        assert!(naptr.write_to(&mut Plain(&mut data)).is_ok());
 
         let naptr = NAPTR::parse(&mut data[..].into());
         assert!(naptr.is_ok());
@@ -116,5 +120,21 @@ mod tests {
         assert_eq!("test", naptr.services.to_string());
         assert_eq!("@\\w+\\.\\w{2,3}(\\.\\w{2,3})?", naptr.regexp.to_string());
         assert_eq!("e.exchange.com", naptr.replacement.to_string());
+    }
+
+    #[test]
+    fn naptr_replacement_is_not_compressed() {
+        use crate::dns::wire::test_utils::assert_name_is_not_compressed;
+
+        let name = Name::new_unchecked("host.example.com");
+        let rdata = NAPTR {
+            order: 1,
+            preference: 2,
+            flags: "s".try_into().unwrap(),
+            services: "sip".try_into().unwrap(),
+            regexp: "".try_into().unwrap(),
+            replacement: name.clone(),
+        };
+        assert_name_is_not_compressed(&rdata, &name);
     }
 }

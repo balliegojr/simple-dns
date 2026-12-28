@@ -17,8 +17,8 @@ use header::Header;
 
 pub mod header_buffer;
 
-mod wire_format;
-pub(crate) use wire_format::WireFormat;
+mod wire;
+pub(crate) use wire::{Compressed, Plain, Wire, WireParse, WireWrite, WireWriter};
 
 mod question;
 pub use question::Question;
