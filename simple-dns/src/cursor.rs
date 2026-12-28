@@ -29,6 +29,11 @@ impl<T> Cursor<T> {
     }
 
     #[cfg(test)]
+    pub const fn position(&self) -> u64 {
+        self.pos
+    }
+
+    #[cfg(test)]
     pub fn set_position(&mut self, pos: u64) {
         self.pos = pos;
     }

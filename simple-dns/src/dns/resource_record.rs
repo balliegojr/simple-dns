@@ -67,7 +67,7 @@ impl<'a> ResourceRecord<'a> {
             QTYPE::IXFR => false,
             QTYPE::AXFR => true, // TODO: figure out what to do here
             QTYPE::MAILB => type_code == TYPE::MR || type_code == TYPE::MB || type_code == TYPE::MG,
-            QTYPE::MAILA => type_code == TYPE::MX,
+            QTYPE::MAILA => type_code == TYPE::MD || type_code == TYPE::MF,
             QTYPE::TYPE(ty) => ty == type_code,
         }
     }
@@ -106,14 +106,17 @@ impl<'a> WireParse<'a> for ResourceRecord<'a> {
                 cache_flush: false,
             })
         } else {
-            // Outside of mDNS the top bit is part of the class, which makes the class invalid
+            // RFC 2181 section 8, a TTL with the top bit set is zero
+            let ttl = if ttl > i32::MAX as u32 { 0 } else { ttl };
+
+            // Outside of mDNS the top bit is part of the class
             let cache_flush = options.mdns && class_value & flag::CACHE_FLUSH != 0;
             let class = if cache_flush {
                 class_value & !flag::CACHE_FLUSH
             } else {
                 class_value
             }
-            .try_into()?;
+            .into();
 
             Ok(Self {
                 name,
@@ -139,9 +142,9 @@ impl<'a> WireWrite<'a> for ResourceRecord<'a> {
             out.write_all(&opt.udp_packet_size.to_be_bytes())?;
         } else {
             let class = if self.cache_flush && options.mdns {
-                ((self.class as u16) | flag::CACHE_FLUSH).to_be_bytes()
+                (u16::from(self.class) | flag::CACHE_FLUSH).to_be_bytes()
             } else {
-                (self.class as u16).to_be_bytes()
+                u16::from(self.class).to_be_bytes()
             };
 
             out.write_all(&class)?;
@@ -409,5 +412,75 @@ mod tests {
         let mut c = crate::cursor::Cursor::new(&mut buf[..]);
         q.write_to_with(&mut c, WritingOptions::default().with_compression())
             .unwrap();
+    }
+
+    #[test]
+    fn rdata_length_is_not_truncated() {
+        use crate::{lib::vec, rdata::TXT, Packet, WritingOptions};
+
+        let data = vec![0u8; 65536];
+        let mut packet = Packet::new_reply(0);
+        packet.answers.push(ResourceRecord::new(
+            Name::new_unchecked("a"),
+            CLASS::IN,
+            10,
+            RData::NULL(65280, NULL::new(&data[..65535]).unwrap()),
+        ));
+        assert!(packet.build_bytes_vec().is_ok());
+
+        let mut txt = TXT::new();
+        for _ in 0..300 {
+            txt.add_char_string("a".repeat(255).try_into().unwrap());
+        }
+        let mut packet = Packet::new_reply(0);
+        packet.answers.push(ResourceRecord::new(
+            Name::new_unchecked("a"),
+            CLASS::IN,
+            10,
+            RData::TXT(txt),
+        ));
+        assert!(packet.build_bytes_vec().is_err());
+        assert!(packet
+            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .is_err());
+    }
+
+    #[test]
+    fn unknown_classes_are_kept() {
+        use crate::dns::test_utils::{assert_round_trip, message, record, ROOT};
+
+        for class in [255, 42, 0x8001] {
+            assert_round_trip(&message([
+                &[record(ROOT, 1, class, 10, &[127, 0, 0, 1])],
+                &[],
+                &[],
+            ]));
+        }
+    }
+
+    #[test]
+    fn ttl_with_top_bit_is_zero() {
+        use crate::{
+            dns::test_utils::{message, record, ROOT},
+            Packet,
+        };
+
+        for (ttl, expected) in [(0x7FFF_FFFF, 0x7FFF_FFFF), (0x8000_0000, 0), (u32::MAX, 0)] {
+            let bytes = message([&[record(ROOT, 1, 1, ttl, &[127, 0, 0, 1])], &[], &[]]);
+            assert_eq!(expected, Packet::parse(&bytes).unwrap().answers[0].ttl);
+        }
+    }
+
+    #[test]
+    fn maila_matches_md_and_mf() {
+        use crate::{dns::test_utils::answer, Packet};
+
+        let maila = |rtype, rdata: &[u8]| {
+            let bytes = answer(rtype, rdata);
+            Packet::parse(&bytes).unwrap().answers[0].match_qtype(QTYPE::MAILA)
+        };
+        assert!(maila(3, b"\x01a\x00"));
+        assert!(maila(4, b"\x01a\x00"));
+        assert!(!maila(15, b"\x00\x01\x01a\x00"));
     }
 }

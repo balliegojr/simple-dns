@@ -53,7 +53,8 @@ impl<'a> WireWrite<'a> for RouteThrough<'a> {
         options: &WritingOptions,
     ) -> crate::Result<()> {
         out.write_all(&self.preference.to_be_bytes())?;
-        self.intermediate_host.write_to(out, options)
+        let options = options.disable_compression_if_dns();
+        self.intermediate_host.write_to(out, &options)
     }
 }
 
@@ -115,5 +116,27 @@ mod tests {
             "intermediate-host.sample".try_into()?
         );
         Ok(())
+    }
+
+    #[test]
+    fn name_is_not_compressed_outside_of_mdns() {
+        use crate::{rdata::RData, Packet, ResourceRecord, WritingOptions, CLASS};
+
+        let name = || Name::new_unchecked("host.example.com");
+        let mut packet = Packet::new_reply(0);
+        packet.answers.push(ResourceRecord::new(
+            name(),
+            CLASS::IN,
+            10,
+            RData::RouteThrough(RouteThrough {
+                preference: 1,
+                intermediate_host: name(),
+            }),
+        ));
+
+        let compressed = packet
+            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .unwrap();
+        assert_eq!(packet.build_bytes_vec().unwrap(), compressed);
     }
 }

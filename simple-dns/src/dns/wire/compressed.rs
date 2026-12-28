@@ -73,8 +73,10 @@ impl<'a, W: Write + Seek> WireWriter<'a> for Compressed<'a, '_, W> {
         rdata.write_to(self, options)?;
         let end = self.writer.stream_position()?;
 
+        let len = u16::try_from(end - len_position - 2)
+            .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
         self.writer.seek(SeekFrom::Start(len_position))?;
-        self.write_all(&((end - len_position - 2) as u16).to_be_bytes())?;
+        self.write_all(&len.to_be_bytes())?;
         self.writer.seek(SeekFrom::Start(end))?;
         Ok(())
     }

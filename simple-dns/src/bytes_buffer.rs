@@ -16,6 +16,11 @@ impl<'a> BytesBuffer<'a> {
         Self { data, offset: 0 }
     }
 
+    /// Returns how many bytes of the underlying data are before the current position.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
     /// Returns `true` if there are more bytes remaining to read.
     pub fn has_remaining(&self) -> bool {
         self.offset < self.data.len()

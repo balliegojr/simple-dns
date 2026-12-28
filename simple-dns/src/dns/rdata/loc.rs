@@ -154,4 +154,12 @@ mod tests {
         assert_eq!(-1930943648, sample_rdata.latitude);
         Ok(())
     }
+
+    #[test]
+    fn unknown_version_is_kept_opaque() {
+        use crate::dns::test_utils::{answer, assert_round_trip};
+
+        // version 1
+        assert_round_trip(&answer(29, &[1, 2, 3]));
+    }
 }

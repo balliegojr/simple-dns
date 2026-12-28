@@ -90,8 +90,9 @@ jobs:
         targets: thumbv6m-none-eabi
     - name: Build
       run: cargo build --target thumbv6m-none-eabi --no-default-features --features alloc --package simple-dns
-    # - name: Run tests
-    #   run: cargo test --target thumbv6m-none-eabi --no-default-features --features alloc --package simple-dns
+    # The test harness needs std, so the tests run on the host with the std feature disabled
+    - name: Run tests
+      run: cargo test --no-default-features --features alloc --package simple-dns
 
   ci-passed:
     needs: [clippy, test-dev, test-release, fuzzing, test-bind-check, test-no-std]

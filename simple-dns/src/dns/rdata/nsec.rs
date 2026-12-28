@@ -50,7 +50,7 @@ impl<'a> WireParse<'a> for NSEC<'a> {
             prev_window_block = Some(window_block);
 
             let bitmap_length = data.get_u8()? as usize;
-            if bitmap_length > 32 {
+            if bitmap_length == 0 || bitmap_length > 32 {
                 return Err(crate::SimpleDnsError::InvalidDnsPacket);
             }
 
@@ -83,7 +83,9 @@ impl<'a> WireWrite<'a> for NSEC<'a> {
 
         for record in sorted.iter() {
             out.write_all(&[record.window_block])?;
-            out.write_all(&[record.bitmap.len() as u8])?;
+            let len = u8::try_from(record.bitmap.len())
+                .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
+            out.write_all(&[len])?;
             out.write_all(&record.bitmap)?;
         }
 
@@ -315,5 +317,12 @@ mod tests {
         let name = Name::new_unchecked("host.example.com");
         let rdata = NSEC::from_types(name.clone(), &[crate::TYPE::A]);
         assert_name_is_not_compressed(&rdata, &name);
+    }
+
+    #[test]
+    fn empty_bitmap_block_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(47, &[0, 0, 0]));
     }
 }

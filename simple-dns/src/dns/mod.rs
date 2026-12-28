@@ -18,6 +18,9 @@ use header::Header;
 pub mod header_buffer;
 
 mod wire;
+
+#[cfg(test)]
+mod test_utils;
 pub(crate) use wire::{Compressed, Plain, Wire, WireParse, WireWrite, WireWriter};
 
 mod options;
@@ -132,36 +135,44 @@ impl From<QTYPE> for u16 {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum CLASS {
     /// The Internet, [RFC 1035](https://tools.ietf.org/html/rfc1035)
-    IN = 1,
+    IN,
     /// The CSNET class (Obsolete - used only for examples in some obsolete RFCs), [RFC 1035](https://tools.ietf.org/html/rfc1035)
-    CS = 2,
+    CS,
     /// The CHAOS class, [RFC 1035](https://tools.ietf.org/html/rfc1035)
-    CH = 3,
+    CH,
     /// Hesiod [Dyer 87], [RFC 1035](https://tools.ietf.org/html/rfc1035)
-    HS = 4,
+    HS,
     /// [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
-    NONE = 254,
+    NONE,
+    /// A class without a variant of its own, keeps the value found in the packet,
+    /// [RFC 3597](https://tools.ietf.org/html/rfc3597#section-5)
+    Unknown(u16),
 }
 
-impl TryFrom<u16> for CLASS {
-    type Error = crate::SimpleDnsError;
-
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
+impl From<u16> for CLASS {
+    fn from(value: u16) -> Self {
         use self::CLASS::*;
         match value {
-            1 => Ok(IN),
-            2 => Ok(CS),
-            3 => Ok(CH),
-            4 => Ok(HS),
-            254 => Ok(NONE),
-            v => Err(Self::Error::InvalidClass(v)),
+            1 => IN,
+            2 => CS,
+            3 => CH,
+            4 => HS,
+            254 => NONE,
+            v => Unknown(v),
         }
     }
 }
 
 impl From<CLASS> for u16 {
     fn from(val: CLASS) -> Self {
-        val as u16
+        match val {
+            CLASS::IN => 1,
+            CLASS::CS => 2,
+            CLASS::CH => 3,
+            CLASS::HS => 4,
+            CLASS::NONE => 254,
+            CLASS::Unknown(v) => v,
+        }
     }
 }
 
@@ -187,7 +198,7 @@ impl TryFrom<u16> for QCLASS {
     fn try_from(value: u16) -> Result<Self, Self::Error> {
         match value {
             255 => Ok(QCLASS::ANY),
-            v => CLASS::try_from(v).map(|x| x.into()),
+            v => Ok(CLASS::from(v).into()),
         }
     }
 }
@@ -195,7 +206,7 @@ impl TryFrom<u16> for QCLASS {
 impl From<QCLASS> for u16 {
     fn from(val: QCLASS) -> Self {
         match val {
-            QCLASS::CLASS(class) => class as u16,
+            QCLASS::CLASS(class) => class.into(),
             QCLASS::ANY => 255,
         }
     }

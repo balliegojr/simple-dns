@@ -463,6 +463,10 @@ impl<'a> WireWrite<'a> for Name<'a> {
                 }
             }
 
+            if label.len() > MAX_LABEL_LENGTH {
+                return Err(crate::SimpleDnsError::InvalidServiceLabel);
+            }
+
             out.write_all(&[label.len() as u8])?;
             out.write_all(&label.data)?;
         }
@@ -549,7 +553,10 @@ mod tests {
     use crate::lib::Cursor;
     use crate::lib::Write;
     use crate::ParsingOptions;
-    use crate::{lib::Vec, SimpleDnsError};
+    use crate::{
+        lib::{vec, ToString, Vec},
+        SimpleDnsError,
+    };
 
     #[test]
     fn construct_valid_names() {
@@ -1028,9 +1035,12 @@ mod tests {
         let sub = full.without(&lower).unwrap();
         assert_eq!("device", sub.to_string());
 
-        let mut map = std::collections::HashMap::new();
-        map.insert(lower.clone(), 123);
-        assert_eq!(Some(&123), map.get(&upper));
+        #[cfg(feature = "std")]
+        {
+            let mut map = std::collections::HashMap::new();
+            map.insert(lower.clone(), 123);
+            assert_eq!(Some(&123), map.get(&upper));
+        }
 
         let l1 = Label::new("Example".as_bytes()).unwrap();
         let l2 = Label::new("example".as_bytes()).unwrap();
@@ -1398,5 +1408,15 @@ mod tests {
         // missing service pair
         assert!(!Name::new_unchecked("_printer._sub").is_valid_sub_type_name());
         assert!(!Name::new_unchecked("_printer").is_valid_sub_type_name());
+    }
+
+    #[test]
+    fn label_length_is_not_truncated() {
+        let label = "a".repeat(64);
+        let mut data = Vec::new();
+        let mut out = Plain(&mut data);
+        assert!(Name::new_unchecked(&label)
+            .write_to(&mut out, &Default::default())
+            .is_err());
     }
 }

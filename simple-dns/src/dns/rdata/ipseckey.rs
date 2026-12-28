@@ -196,4 +196,19 @@ mod tests {
         };
         assert_name_is_not_compressed(&rdata, &name);
     }
+
+    #[test]
+    fn unknown_gateway_type_is_kept_opaque() {
+        use crate::{
+            dns::test_utils::{answer, assert_round_trip},
+            Packet, QTYPE, TYPE,
+        };
+
+        // gateway type 4
+        let bytes = answer(45, &[10, 4, 2, 1, 2, 3]);
+        assert_round_trip(&bytes);
+
+        let packet = Packet::parse(&bytes).unwrap();
+        assert!(packet.answers[0].match_qtype(QTYPE::TYPE(TYPE::IPSECKEY)));
+    }
 }

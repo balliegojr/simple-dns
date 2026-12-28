@@ -41,7 +41,7 @@ mod naptr;
 pub use naptr::NAPTR;
 
 mod nsap;
-pub use nsap::NSAP;
+pub use nsap::{GosipNsap, NSAP};
 
 mod null;
 pub use null::NULL;
@@ -107,6 +107,23 @@ pub use dname::DNAME;
 mod px;
 pub use px::PX;
 
+/// Returns true for record data in a version or format that is not implemented, which is kept as
+/// it is
+fn has_unknown_format(data: &BytesBuffer, rdatatype: TYPE) -> bool {
+    let Ok(start) = data.peek_u16_in(0) else {
+        return false;
+    };
+    let [first, second] = start.to_be_bytes();
+
+    match rdatatype {
+        // The second octet is the gateway type
+        TYPE::IPSECKEY => second > 3,
+        // The first octet is the version
+        TYPE::LOC => first != 0,
+        _ => false,
+    }
+}
+
 pub(crate) trait RR {
     const TYPE_CODE: u16;
 }
@@ -156,10 +173,8 @@ macros::rr_wrapper! {
     X25:CharacterString = 19
 }
 
-macros::rr_wrapper! {
-    #[doc = "PTR for NSAP records, [RFC 1348](https://datatracker.ietf.org/doc/rfc1348/)"]
-    NSAP_PTR:Name = 23
-}
+mod nsap_ptr;
+pub use nsap_ptr::NSAP_PTR;
 
 macros::rr_wrapper! {
     #[doc = "HTTPS RR type is a [SVCB]-compatible RR type, specific to the \"https\" and \"http\" schemes. \
@@ -190,7 +205,7 @@ macros::rdata_enum! {
     ISDN<'a>,
     RouteThrough<'a>,
     NAPTR<'a>,
-    NSAP,
+    NSAP<'a>,
     NSAP_PTR<'a>,
     LOC,
     OPT<'a>,
@@ -208,6 +223,7 @@ macros::rdata_enum! {
     DS<'a>,
     NSEC<'a>,
     DHCID<'a>,
+    X25<'a>,
     DNAME<'a>,
     PX<'a>,
 }
@@ -246,3 +262,28 @@ HIP        - RFC 8005
 
 TSIG       - RFC 8945
 */
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn x25_is_parsed() {
+        use super::RData;
+        use crate::{
+            dns::test_utils::{answer, assert_round_trip},
+            Packet,
+        };
+
+        let bytes = answer(19, b"\x0c311061700956");
+        let packet = Packet::parse(&bytes).unwrap();
+        assert!(matches!(packet.answers[0].rdata, RData::X25(..)));
+        assert_round_trip(&bytes);
+    }
+
+    #[test]
+    fn leftover_rdata_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(1, &[127, 0, 0, 1, 0, 0]));
+        assert_rejected(&answer(2, &[1, b'a', 0, 0]));
+    }
+}

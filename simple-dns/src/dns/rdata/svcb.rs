@@ -138,8 +138,19 @@ impl<'a> WireParse<'a> for SVCB<'a> {
     {
         let priority = data.get_u16()?;
 
+        // RFC 9460 section 2.2, the TargetName is not compressed. A compressed name never takes
+        // as many bytes as the name it stands for
+        let start = data.offset();
         let target = Name::parse(data, options)?;
+        if data.offset() - start != target.len() {
+            return Err(crate::SimpleDnsError::InvalidDnsPacket);
+        }
         let mut params = BTreeMap::new();
+
+        // RFC 9460 section 2.4.2, the parameters of a record in AliasMode are ignored
+        if priority == 0 {
+            data.get_remaining();
+        }
 
         let mut previous_key: Option<u16> = None;
         while data.has_remaining() {
@@ -155,6 +166,19 @@ impl<'a> WireParse<'a> for SVCB<'a> {
             previous_key = Some(key);
             params.insert(key, param);
         }
+
+        // RFC 9460 section 8, the mandatory keys must be in the record
+        if let Some(SVCParam::Mandatory(keys)) = params.get(&0) {
+            if !keys.iter().all(|key| params.contains_key(key)) {
+                return Err(crate::SimpleDnsError::InvalidDnsPacket);
+            }
+        }
+
+        // RFC 9460 section 7.1.1, `no-default-alpn` needs `alpn`
+        if params.contains_key(&2) && !params.contains_key(&1) {
+            return Err(crate::SimpleDnsError::InvalidDnsPacket);
+        }
+
         Ok(Self {
             priority,
             target,
@@ -210,7 +234,10 @@ pub enum SVCParam<'a> {
     Ipv4Hint(Vec<u32>),
 
     /// Encrypted ClientHello (ECH) configuration. Key Code 5.
-    Ech(Cow<'a, [u8]>),
+    ///
+    /// Holds the whole `ECHConfigList`, including the 2 octets with its length, which is what TLS
+    /// libraries take. Writing fails if the length does not match the content
+    EchConfigList(Cow<'a, [u8]>),
 
     /// IPv6 address hints. Key Code 6.
     Ipv6Hint(Vec<u128>),
@@ -231,7 +258,7 @@ impl SVCParam<'_> {
             SVCParam::NoDefaultAlpn => 2,
             SVCParam::Port(_) => 3,
             SVCParam::Ipv4Hint(_) => 4,
-            SVCParam::Ech(_) => 5,
+            SVCParam::EchConfigList(_) => 5,
             SVCParam::Ipv6Hint(_) => 6,
             SVCParam::InvalidKey => 65535,
             SVCParam::Unknown(key, _) => *key,
@@ -248,11 +275,19 @@ impl SVCParam<'_> {
             SVCParam::NoDefaultAlpn => SVCParam::NoDefaultAlpn,
             SVCParam::Port(port) => SVCParam::Port(port),
             SVCParam::Ipv4Hint(ips) => SVCParam::Ipv4Hint(ips),
-            SVCParam::Ech(ech) => SVCParam::Ech(ech.into_owned().into()),
+            SVCParam::EchConfigList(list) => SVCParam::EchConfigList(list.into_owned().into()),
             SVCParam::Ipv6Hint(ips) => SVCParam::Ipv6Hint(ips),
             SVCParam::InvalidKey => SVCParam::InvalidKey,
             SVCParam::Unknown(key, value) => SVCParam::Unknown(key, value.into_owned().into()),
         }
+    }
+}
+
+/// Returns true if the first 2 octets hold the length of the rest
+fn has_matching_length_prefix(data: &[u8]) -> bool {
+    match data {
+        [high, low, rest @ ..] => usize::from(u16::from_be_bytes([*high, *low])) == rest.len(),
+        _ => false,
     }
 }
 
@@ -265,51 +300,78 @@ impl<'a> WireParse<'a> for SVCParam<'a> {
         let len = data.get_u16()? as usize;
 
         let mut data = data.new_limited_to(len)?;
-        match key {
+        let param = match key {
             0 => {
                 let mut keys = BTreeSet::new();
                 while data.has_remaining() {
-                    keys.insert(data.get_u16()?);
+                    // In ascending order, without repetitions and without `mandatory` itself
+                    let key = data.get_u16()?;
+                    if key <= keys.last().copied().unwrap_or(0) {
+                        return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                    }
+                    keys.insert(key);
                 }
-                Ok(SVCParam::Mandatory(keys))
+                if keys.is_empty() {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                }
+                SVCParam::Mandatory(keys)
             }
             1 => {
                 let mut alpns = Vec::new();
                 while data.has_remaining() {
-                    alpns.push(CharacterString::parse(&mut data, options)?);
+                    let alpn = CharacterString::parse(&mut data, options)?;
+                    if alpn.as_bytes().is_empty() {
+                        return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                    }
+                    alpns.push(alpn);
                 }
-                Ok(SVCParam::Alpn(alpns))
+                if alpns.is_empty() {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                }
+                SVCParam::Alpn(alpns)
             }
-            2 => Ok(SVCParam::NoDefaultAlpn),
-            3 => Ok(SVCParam::Port(data.get_u16()?)),
+            2 => SVCParam::NoDefaultAlpn,
+            3 => SVCParam::Port(data.get_u16()?),
             4 => {
                 let mut ips = Vec::new();
                 while data.has_remaining() {
                     ips.push(data.get_u32()?);
                 }
-                Ok(SVCParam::Ipv4Hint(ips))
+                if ips.is_empty() {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                }
+                SVCParam::Ipv4Hint(ips)
             }
             5 => {
-                let len = data.get_u16()? as usize;
-                let data = data.get_remaining();
-                if data.len() != len {
-                    Err(crate::SimpleDnsError::InvalidDnsPacket)
-                } else {
-                    Ok(SVCParam::Ech(Cow::Borrowed(data)))
+                let list = data.get_remaining();
+                if !has_matching_length_prefix(list) {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
                 }
+                SVCParam::EchConfigList(Cow::Borrowed(list))
             }
             6 => {
                 let mut ips = Vec::new();
                 while data.has_remaining() {
                     ips.push(data.get_u128()?);
                 }
-                Ok(SVCParam::Ipv6Hint(ips))
+                if ips.is_empty() {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                }
+                SVCParam::Ipv6Hint(ips)
             }
+            // The invalid key, RFC 9460 section 14.3.2
+            65535 => return Err(crate::SimpleDnsError::InvalidDnsPacket),
             _ => {
                 let value = Cow::Borrowed(data.get_remaining());
-                Ok(SVCParam::Unknown(key, value))
+                SVCParam::Unknown(key, value)
             }
+        };
+
+        if data.has_remaining() {
+            return Err(crate::SimpleDnsError::InvalidDnsPacket);
         }
+
+        Ok(param)
     }
 }
 
@@ -320,7 +382,9 @@ impl<'a> WireWrite<'a> for SVCParam<'a> {
         options: &WritingOptions,
     ) -> crate::Result<()> {
         out.write_all(&self.key_code().to_be_bytes())?;
-        out.write_all(&(self.len() as u16 - 4).to_be_bytes())?;
+        let len = u16::try_from(self.len() - 4)
+            .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
+        out.write_all(&len.to_be_bytes())?;
 
         match self {
             SVCParam::Mandatory(keys) => {
@@ -342,9 +406,11 @@ impl<'a> WireWrite<'a> for SVCParam<'a> {
                     out.write_all(&ip.to_be_bytes())?;
                 }
             }
-            SVCParam::Ech(ech) => {
-                out.write_all(&(ech.len() as u16).to_be_bytes())?;
-                out.write_all(ech)?;
+            SVCParam::EchConfigList(list) => {
+                if !has_matching_length_prefix(list) {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                }
+                out.write_all(list)?;
             }
             SVCParam::Ipv6Hint(ips) => {
                 for ip in ips.iter() {
@@ -373,7 +439,7 @@ impl<'a> Wire<'a> for SVCParam<'a> {
                 SVCParam::NoDefaultAlpn => 0,
                 SVCParam::Port(_) => 2,
                 SVCParam::Ipv4Hint(ips) => ips.len() * 4,
-                SVCParam::Ech(ech) => 2 + ech.len(),
+                SVCParam::EchConfigList(list) => list.len(),
                 SVCParam::Ipv6Hint(ips) => ips.len() * 16,
                 SVCParam::Unknown(_, value) => value.len(),
                 _ => 0,
@@ -406,8 +472,8 @@ mod tests {
         let mut expected_rdata = SVCB::new(1, Name::new_unchecked(""));
         expected_rdata.set_alpn(&["http/1.1".try_into()?, "h2".try_into()?]);
         expected_rdata.set_ipv4hint(&[0xa2_9f_89_55, 0xa2_9f_8a_55]);
-        expected_rdata.set_param(SVCParam::Ech(
-            b"\xfe\x0d\x00\x41\x44\x00\x20\x00\x20\x1a\xd1\x4d\x5c\xa9\x52\xda\
+        expected_rdata.set_param(SVCParam::EchConfigList(
+            b"\x00\x45\xfe\x0d\x00\x41\x44\x00\x20\x00\x20\x1a\xd1\x4d\x5c\xa9\x52\xda\
                 \x88\x18\xae\xaf\xd7\xc6\xc8\x7d\x47\xb4\xb3\x45\x7f\x8e\x58\xbc\
                 \x87\xb8\x95\xfc\xb3\xde\x1b\x34\x33\x00\x04\x00\x01\x00\x01\x00\
                 \x12cloudflare-ech.com\x00\x00"
@@ -515,5 +581,104 @@ mod tests {
 
         let https = crate::rdata::HTTPS::from(rdata.clone());
         assert_name_is_not_compressed(&https, &name);
+    }
+
+    #[test]
+    fn parameters_are_validated() {
+        use crate::{
+            dns::test_utils::{answer, assert_rejected, assert_round_trip},
+            lib::Vec,
+            Packet,
+        };
+
+        // A SVCB record with a root target
+        let svcb = |priority: u16, params: &[(u16, &[u8])]| -> Vec<u8> {
+            let mut rdata = priority.to_be_bytes().to_vec();
+            rdata.push(0);
+            for (key, value) in params {
+                rdata.extend(key.to_be_bytes());
+                rdata.extend((value.len() as u16).to_be_bytes());
+                rdata.extend(*value);
+            }
+            answer(64, &rdata)
+        };
+
+        // mandatory=port
+        assert_round_trip(&svcb(1, &[(0, &[0, 3]), (3, &[0, 80])]));
+
+        // mandatory: empty, unordered, duplicated, listing itself or a missing key
+        assert_rejected(&svcb(1, &[(0, &[])]));
+        assert_rejected(&svcb(
+            1,
+            &[(0, &[0, 3, 0, 1]), (1, b"\x02h2"), (3, &[0, 80])],
+        ));
+        assert_rejected(&svcb(1, &[(0, &[0, 3, 0, 3]), (3, &[0, 80])]));
+        assert_rejected(&svcb(1, &[(0, &[0, 0])]));
+        assert_rejected(&svcb(1, &[(0, &[0, 3])]));
+        // extra bytes
+        assert_rejected(&svcb(1, &[(3, &[0, 80, 0])]));
+        assert_rejected(&svcb(1, &[(1, b"\x02h2"), (2, &[0])]));
+        // empty ALPN list and id
+        assert_rejected(&svcb(1, &[(1, &[])]));
+        assert_rejected(&svcb(1, &[(1, &[0])]));
+        // empty address hints
+        assert_rejected(&svcb(1, &[(4, &[])]));
+        assert_rejected(&svcb(1, &[(6, &[])]));
+        // no-default-alpn needs alpn
+        assert_rejected(&svcb(1, &[(2, &[])]));
+        assert_round_trip(&svcb(1, &[(1, b"\x02h2"), (2, &[])]));
+        // invalid key
+        assert_rejected(&svcb(1, &[(65535, &[])]));
+
+        // AliasMode parameters are ignored, even malformed ones
+        let alias = svcb(0, &[(3, &[0])]);
+        let packet = Packet::parse(&alias).unwrap();
+        assert_eq!(packet.build_bytes_vec().unwrap(), svcb(0, &[]));
+    }
+
+    #[test]
+    fn compressed_target_is_rejected() {
+        use crate::{
+            dns::test_utils::{assert_rejected, message, record},
+            lib::vec,
+        };
+
+        // Targets pointing at the owner of the record, a name and the root
+        for owner in [&b"\x04host\x00"[..], b"\x00"] {
+            let rdata = vec![0, 1, 0xc0, 12];
+            assert_rejected(&message([&[record(owner, 64, 1, 10, &rdata)], &[], &[]]));
+        }
+    }
+
+    #[test]
+    fn ech_config_list_keeps_its_length_prefix() {
+        use crate::{
+            dns::test_utils::{answer, assert_round_trip},
+            lib::{vec, Vec},
+            rdata::RData,
+            Packet,
+        };
+
+        // key 5 with a list of 3 octets
+        let bytes = answer(64, &[0, 1, 0, 0, 5, 0, 5, 0, 3, 1, 2, 3]);
+        assert_round_trip(&bytes);
+
+        let packet = Packet::parse(&bytes).unwrap();
+        let RData::SVCB(svcb) = &packet.answers[0].rdata else {
+            unreachable!()
+        };
+        assert_eq!(
+            Some(&SVCParam::EchConfigList(vec![0, 3, 1, 2, 3].into())),
+            svcb.iter_params().next()
+        );
+
+        // A list with a wrong prefix, or without one, is not written
+        for list in [&[][..], &[0], &[0, 4, 1, 2, 3], &[1, 2, 3]] {
+            let mut data = Vec::new();
+            let mut out = Plain(&mut data);
+            assert!(SVCParam::EchConfigList(list.into())
+                .write_to(&mut out, &Default::default())
+                .is_err());
+        }
     }
 }

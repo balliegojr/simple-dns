@@ -88,7 +88,9 @@ impl<'a> WireWrite<'a> for OPT<'a> {
     ) -> crate::Result<()> {
         for code in self.opt_codes.iter() {
             out.write_all(&code.code.to_be_bytes())?;
-            out.write_all(&(code.data.len() as u16).to_be_bytes())?;
+            let len = u16::try_from(code.data.len())
+                .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
+            out.write_all(&len.to_be_bytes())?;
             out.write_all(&code.data)?;
         }
 
