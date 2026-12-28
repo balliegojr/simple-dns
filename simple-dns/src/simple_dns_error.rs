@@ -5,8 +5,6 @@ use crate::lib::{Error, FromUtf8Error, TryFromSliceError};
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SimpleDnsError {
-    /// Invalid value for CLASS type
-    InvalidClass(u16),
     /// Invalid value for QCLASS type
     InvalidQClass(u16),
     /// Service Name doesn't follow RFC rules
@@ -51,9 +49,6 @@ impl Error for SimpleDnsError {}
 impl Display for SimpleDnsError {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
-            SimpleDnsError::InvalidClass(class) => {
-                write!(f, "Provided class is invalid: {class}")
-            }
             SimpleDnsError::InvalidQClass(qclass) => {
                 write!(f, "Provided Qclass is invalid: {qclass}")
             }

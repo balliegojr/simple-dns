@@ -48,7 +48,8 @@ impl<'a> WireWrite<'a> for AFSDB<'a> {
         options: &WritingOptions,
     ) -> crate::Result<()> {
         out.write_all(&self.subtype.to_be_bytes())?;
-        self.hostname.write_to(out, options)
+        let options = options.disable_compression_if_dns();
+        self.hostname.write_to(out, &options)
     }
 }
 
@@ -107,5 +108,27 @@ mod tests {
         assert_eq!(sample_rdata.subtype, 0);
         assert_eq!(sample_rdata.hostname, "hostname.sample".try_into()?);
         Ok(())
+    }
+
+    #[test]
+    fn name_is_not_compressed_outside_of_mdns() {
+        use crate::{rdata::RData, Packet, ResourceRecord, WritingOptions, CLASS};
+
+        let name = || Name::new_unchecked("host.example.com");
+        let mut packet = Packet::new_reply(0);
+        packet.answers.push(ResourceRecord::new(
+            name(),
+            CLASS::IN,
+            10,
+            RData::AFSDB(AFSDB {
+                subtype: 1,
+                hostname: name(),
+            }),
+        ));
+
+        let compressed = packet
+            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .unwrap();
+        assert_eq!(packet.build_bytes_vec().unwrap(), compressed);
     }
 }

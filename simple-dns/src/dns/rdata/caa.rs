@@ -42,6 +42,11 @@ impl<'a> WireParse<'a> for CAA<'a> {
     {
         let flag = data.get_u8()?;
         let tag = CharacterString::parse(data, options)?;
+        // RFC 8659 section 4.1
+        let name = tag.as_bytes();
+        if name.is_empty() || !name.iter().all(u8::is_ascii_alphanumeric) {
+            return Err(crate::SimpleDnsError::InvalidDnsPacket);
+        }
         // FIXME: remove quotes if they are the first and last characters
         let value = Cow::Borrowed(data.get_remaining());
 
@@ -142,5 +147,14 @@ mod tests {
 
         assert_eq!(b"\"example.org", &cca_one.value[..]);
         assert_eq!(b"\"example_two.org", &cca_two.value[..]);
+    }
+
+    #[test]
+    fn tag_is_validated() {
+        use crate::dns::test_utils::{answer, assert_rejected, assert_round_trip};
+
+        assert_round_trip(&answer(257, b"\x00\x05issueca.example"));
+        assert_rejected(&answer(257, b"\x00\x00value"));
+        assert_rejected(&answer(257, b"\x00\x03a-bvalue"));
     }
 }

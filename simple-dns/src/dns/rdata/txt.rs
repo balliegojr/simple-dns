@@ -417,6 +417,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn test_add_attribute() -> Result<(), Box<dyn Error>> {
         let mut txt = TXT::new();

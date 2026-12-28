@@ -1,7 +1,7 @@
 use simple_dns::{
     rdata::{RData, A, AFSDB, DNAME, KX, MX, NS, NSEC, PTR, PX, RP, SOA, SRV},
     Name, Packet, PacketFlag, ParsingOptions, Question, ResourceRecord, SimpleDnsError,
-    WritingOptions, CLASS, OPCODE, TYPE,
+    WritingOptions, CLASS, OPCODE, QCLASS, TYPE,
 };
 
 fn mdns() -> ParsingOptions {
@@ -60,10 +60,8 @@ fn cache_flush_bit_is_only_used_by_mdns() {
         .unwrap();
     let parsed = Packet::parse_with(&bytes, mdns()).unwrap();
     assert!(parsed.answers[0].cache_flush);
-    assert_eq!(
-        Packet::parse(&bytes).unwrap_err(),
-        SimpleDnsError::InvalidClass(0x8001)
-    );
+    let parsed = Packet::parse(&bytes).unwrap();
+    assert_eq!(CLASS::Unknown(0x8001), parsed.answers[0].class);
 
     let bytes = packet.build_bytes_vec().unwrap();
     assert!(!Packet::parse(&bytes).unwrap().answers[0].cache_flush);
@@ -79,7 +77,11 @@ fn unicast_response_bit_is_only_used_by_mdns() {
         .unwrap();
     let parsed = Packet::parse_with(&bytes, mdns()).unwrap();
     assert!(parsed.questions[0].unicast_response);
-    assert!(Packet::parse(&bytes).is_err());
+    let parsed = Packet::parse(&bytes).unwrap();
+    assert_eq!(
+        QCLASS::CLASS(CLASS::Unknown(0x8001)),
+        parsed.questions[0].qclass
+    );
 
     let bytes = packet.build_bytes_vec().unwrap();
     assert!(!Packet::parse(&bytes).unwrap().questions[0].unicast_response);
@@ -157,6 +159,14 @@ fn records(target: &'static str) -> Vec<RData<'static>> {
             target: name(),
         }),
         RData::NSEC(NSEC::from_types(name(), &[TYPE::A])),
+        RData::AFSDB(AFSDB {
+            subtype: 1,
+            hostname: name(),
+        }),
+        RData::RP(RP {
+            mbox: name(),
+            txt: name(),
+        }),
     ]
 }
 
@@ -213,14 +223,6 @@ fn rfc_1035_names_are_compressed_in_both_modes() {
         RData::MX(MX {
             preference: 1,
             exchange: name(),
-        }),
-        RData::AFSDB(AFSDB {
-            subtype: 1,
-            hostname: name(),
-        }),
-        RData::RP(RP {
-            mbox: name(),
-            txt: name(),
         }),
         RData::SOA(soa),
     ];

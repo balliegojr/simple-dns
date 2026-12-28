@@ -11,8 +11,8 @@ use super::RR;
 pub struct ISDN<'a> {
     /// A [CharacterString](`CharacterString`) which specifies the address.
     pub address: CharacterString<'a>,
-    /// A [CharacterString](`CharacterString`) which specifies the subaddress.
-    pub sa: CharacterString<'a>,
+    /// A [CharacterString](`CharacterString`) which specifies the subaddress, if there is one.
+    pub sa: Option<CharacterString<'a>>,
 }
 
 impl RR for ISDN<'_> {
@@ -24,7 +24,7 @@ impl ISDN<'_> {
     pub fn into_owned<'b>(self) -> ISDN<'b> {
         ISDN {
             address: self.address.into_owned(),
-            sa: self.sa.into_owned(),
+            sa: self.sa.map(|sa| sa.into_owned()),
         }
     }
 }
@@ -35,7 +35,11 @@ impl<'a> WireParse<'a> for ISDN<'a> {
         Self: Sized,
     {
         let address = CharacterString::parse(data, options)?;
-        let sa = CharacterString::parse(data, options)?;
+        let sa = if data.has_remaining() {
+            Some(CharacterString::parse(data, options)?)
+        } else {
+            None
+        };
 
         Ok(Self { address, sa })
     }
@@ -48,7 +52,11 @@ impl<'a> WireWrite<'a> for ISDN<'a> {
         options: &WritingOptions,
     ) -> crate::Result<()> {
         self.address.write_to(out, options)?;
-        self.sa.write_to(out, options)
+        if let Some(sa) = &self.sa {
+            sa.write_to(out, options)?;
+        }
+
+        Ok(())
     }
 }
 
@@ -56,7 +64,7 @@ impl<'a> Wire<'a> for ISDN<'a> {
     const MINIMUM_LEN: usize = 0;
 
     fn len(&self) -> usize {
-        self.address.len() + self.sa.len()
+        self.address.len() + self.sa.as_ref().map_or(0, |sa| sa.len())
     }
 }
 
@@ -70,7 +78,7 @@ mod tests {
     fn parse_and_write_isdn() {
         let isdn = ISDN {
             address: CharacterString::new(b"150862028003217").unwrap(),
-            sa: CharacterString::new(b"004").unwrap(),
+            sa: Some(CharacterString::new(b"004").unwrap()),
         };
 
         let mut data = Vec::new();
@@ -84,7 +92,7 @@ mod tests {
 
         assert_eq!(data.len(), isdn.len());
         assert_eq!("150862028003217", isdn.address.to_string());
-        assert_eq!("004", isdn.sa.to_string());
+        assert_eq!("004", isdn.sa.unwrap().to_string());
     }
 
     #[test]
@@ -102,7 +110,15 @@ mod tests {
             };
 
         assert_eq!(sample_rdata.address, "isdn-address".try_into()?);
-        assert_eq!(sample_rdata.sa, "subaddress".try_into()?);
+        assert_eq!(sample_rdata.sa, Some("subaddress".try_into()?));
         Ok(())
+    }
+
+    #[test]
+    fn subaddress_is_optional() {
+        use crate::dns::test_utils::{answer, assert_round_trip};
+
+        assert_round_trip(&answer(20, b"\x0c150862028003"));
+        assert_round_trip(&answer(20, b"\x0c150862028003\x03004"));
     }
 }

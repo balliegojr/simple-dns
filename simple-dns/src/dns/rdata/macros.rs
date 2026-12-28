@@ -105,6 +105,9 @@ macro_rules! rdata_enum {
 
                 let mut limited_data = data.new_limited_to(rdatalen)?;
                 let rdata = parse_rdata(&mut limited_data, rdatatype, options)?;
+                if limited_data.has_remaining() {
+                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                }
 
                 Ok(rdata)
             }
@@ -148,7 +151,7 @@ macro_rules! rdata_enum {
                         RData::$i(_) => TYPE::$i,
                     )+
 
-                    RData::NULL(type_code, _) => TYPE::Unknown(*type_code),
+                    RData::NULL(type_code, _) => TYPE::from(*type_code),
                     RData::Empty(ty) => *ty
                 }
             }
@@ -168,6 +171,9 @@ macro_rules! rdata_enum {
 
         fn parse_rdata<'a>(data: &mut BytesBuffer<'a>, rdatatype: TYPE, options: &mut ParsingOptions) -> crate::Result<RData<'a>> {
             let rdata = match rdatatype {
+                t if has_unknown_format(data, t) => {
+                    RData::NULL(t.into(), NULL::parse(data, options)?)
+                }
                 $(
                     TYPE::$i => RData::$i($i::parse(data, options)?),
                 )+

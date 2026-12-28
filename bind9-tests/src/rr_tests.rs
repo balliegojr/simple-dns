@@ -14,13 +14,13 @@ macro_rules! check_bind9 {
     };
     ($ty:ident, $rdata:expr, $text:expr, $text_comp:expr) => {
         let type_code = simple_dns::testing::type_code::<$ty>();
-        let bytes = crate::text_to_wire($text, CLASS::IN as u16, type_code);
+        let bytes = crate::text_to_wire($text, u16::from(CLASS::IN), type_code);
         let parsed = simple_dns::testing::parse::<$ty>(&bytes);
         assert_eq!($rdata, parsed, "parsed data differ");
 
         let parsed_bytes = simple_dns::testing::get_bytes(&parsed);
 
-        let text_rpr = crate::wire_to_text(&parsed_bytes, CLASS::IN as u16, type_code);
+        let text_rpr = crate::wire_to_text(&parsed_bytes, u16::from(CLASS::IN), type_code);
         assert_eq!(*$text_comp, text_rpr, "text representation differ");
     };
 }
@@ -174,7 +174,7 @@ fn isdn_bind9_compatible() {
     let text = r#""isdn-address" "subaddress""#;
     let rdata = ISDN {
         address: "isdn-address".try_into().unwrap(),
-        sa: "subaddress".try_into().unwrap(),
+        sa: Some("subaddress".try_into().unwrap()),
     };
     check_bind9!(ISDN, rdata, &text);
 }
@@ -263,15 +263,11 @@ fn naptr_bind9_compatible() {
 fn nsap_bind9_compatible() {
     let text = "0x47.0005.80.005a00.0010.1000.e133.ffffff000164.10";
     let nsap = NSAP {
-        afi: 0x47,
-        idi: 5,
-        dfi: 0x80,
-        aa: 0x005a00,
-        rsvd: 0x10,
-        rd: 0x1000,
-        area: 0xe133,
-        id: 0xffffff000164,
-        sel: 0x10,
+        address: (&[
+            0x47, 0x00, 0x05, 0x80, 0x00, 0x5a, 0x00, 0x00, 0x10, 0x10, 0x00, 0xe1, 0x33, 0xff,
+            0xff, 0xff, 0x00, 0x01, 0x64, 0x10,
+        ])
+            .into(),
     };
 
     check_bind9!(NSAP, nsap, &text, text.replace(".", ""));
@@ -382,7 +378,7 @@ fn svcb_bind9_compatible() {
             667,
             (&[0x68, 0x65, 0x6c, 0x6c, 0x6f, 0xd2, 0x71, 0x6f, 0x6f]).into(),
         ))
-        .with_param(SVCParam::Ech((&[211, 77, 52]).into()));
+        .with_param(SVCParam::EchConfigList((&[0, 3, 211, 77, 52]).into()));
 
     check_bind9!(SVCB, rdata, text);
 }
@@ -418,4 +414,52 @@ fn zonemd_bind9_compatible() {
     };
 
     check_bind9!(ZONEMD, rdata, text);
+}
+
+#[test]
+fn svcb_mandatory_and_alpn_bind9_compatible() {
+    let text = r#"1 . mandatory=alpn,port alpn="h2" no-default-alpn port=443"#;
+
+    let rdata = SVCB::new(1, Name::new_unchecked(""))
+        .with_param(SVCParam::Mandatory([1, 3].into()))
+        .with_param(SVCParam::Alpn(vec!["h2".try_into().unwrap()]))
+        .with_param(SVCParam::NoDefaultAlpn)
+        .with_param(SVCParam::Port(443));
+
+    check_bind9!(SVCB, rdata, text);
+}
+
+#[test]
+fn svcb_address_hints_bind9_compatible() {
+    let text = "1 . ipv4hint=192.0.2.1,192.0.2.2 ipv6hint=2001:db8::1";
+
+    let rdata = SVCB::new(1, Name::new_unchecked(""))
+        .with_param(SVCParam::Ipv4Hint(vec![
+            Ipv4Addr::new(192, 0, 2, 1).into(),
+            Ipv4Addr::new(192, 0, 2, 2).into(),
+        ]))
+        .with_param(SVCParam::Ipv6Hint(vec!["2001:db8::1"
+            .parse::<Ipv6Addr>()
+            .unwrap()
+            .into()]));
+
+    check_bind9!(SVCB, rdata, text);
+}
+
+#[test]
+fn svcb_alias_mode_bind9_compatible() {
+    let text = "0 svc.example.net.";
+    let rdata = SVCB::new(0, Name::new_unchecked("svc.example.net"));
+
+    check_bind9!(SVCB, rdata, text);
+}
+
+#[test]
+fn https_bind9_compatible() {
+    let text = r#"1 svc.example.net. alpn="h3""#;
+    let rdata: HTTPS = SVCB::new(1, Name::new_unchecked("svc.example.net"))
+        .with_param(SVCParam::Alpn(vec!["h3".try_into().unwrap()]))
+        .into();
+
+    check_bind9!(HTTPS, rdata, text);
 }

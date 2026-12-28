@@ -100,7 +100,7 @@ const HOST: &str = "host.example.com";
 /// same way bind9 writes the record given as `text`
 fn assert_name_written_in_full(rdata: RData<'static>, text: &str) {
     let record_type = rdata.type_code();
-    let expected = crate::text_to_wire(text, CLASS::IN as u16, record_type.into());
+    let expected = crate::text_to_wire(text, u16::from(CLASS::IN), record_type.into());
 
     // The question and the owner are the name in the RDATA, so there is something to point at
     let mut packet = Packet::new_reply(1);
@@ -232,4 +232,104 @@ fn ipseckey_in_compressed_message_is_bind9_compatible() {
     });
 
     assert_name_written_in_full(rdata, "10 3 2 host.example.com. YWJj");
+}
+
+/// A response holding one SVCB record, with the parameters written byte by byte
+fn svcb_message(priority: u16, target: &[u8], params: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut rdata = priority.to_be_bytes().to_vec();
+    rdata.extend(target);
+    for (key, value) in params {
+        rdata.extend(key.to_be_bytes());
+        rdata.extend((value.len() as u16).to_be_bytes());
+        rdata.extend(*value);
+    }
+
+    // One question and one answer, for `host.`
+    let mut bytes = vec![0, 0, 0x80, 0, 0, 1, 0, 1, 0, 0, 0, 0];
+    bytes.extend(b"\x04host\x00\x00\x40\x00\x01");
+    bytes.extend(b"\xc0\x0c\x00\x40\x00\x01\x00\x00\x00\x3c");
+    bytes.extend((rdata.len() as u16).to_be_bytes());
+    bytes.extend(rdata);
+    bytes
+}
+
+const ROOT: &[u8] = &[0];
+
+/// Asserts whether bind9 and simple-dns accept the message
+fn assert_accepted(bytes: &[u8], bind9: bool, simple: bool, case: &str) {
+    assert_eq!(bind9, accepts_message(bytes), "bind9: {case}");
+    assert_eq!(simple, Packet::parse(bytes).is_ok(), "simple-dns: {case}");
+}
+
+#[test]
+fn malformed_svcb_is_rejected_like_bind9() {
+    let cases: &[(&str, &[(u16, &[u8])])] = &[
+        ("empty mandatory", &[(0, &[])]),
+        (
+            "unordered mandatory",
+            &[(0, &[0, 3, 0, 1]), (1, b"\x02h2"), (3, &[0, 80])],
+        ),
+        ("duplicated mandatory", &[(0, &[0, 3, 0, 3]), (3, &[0, 80])]),
+        ("mandatory lists itself", &[(0, &[0, 0])]),
+        ("mandatory key is missing", &[(0, &[0, 3])]),
+        ("odd mandatory length", &[(0, &[0, 3, 0]), (3, &[0, 80])]),
+        ("unordered keys", &[(3, &[0, 80]), (1, b"\x02h2")]),
+        ("long port", &[(3, &[0, 80, 0])]),
+        ("short port", &[(3, &[0])]),
+        ("no-default-alpn with a value", &[(1, b"\x02h2"), (2, &[0])]),
+        ("empty alpn", &[(1, &[])]),
+        ("empty alpn id", &[(1, &[0])]),
+        ("alpn id past the value", &[(1, b"\x03h2")]),
+        ("partial ipv4hint", &[(4, &[1, 2, 3])]),
+        ("partial ipv6hint", &[(6, &[1, 2, 3])]),
+    ];
+
+    for (case, params) in cases {
+        assert_accepted(&svcb_message(1, ROOT, params), false, false, case);
+    }
+}
+
+#[test]
+fn svcb_in_alias_mode_with_parameters_is_accepted_like_bind9() {
+    let bytes = svcb_message(0, ROOT, &[(3, &[0, 80])]);
+    assert_accepted(&bytes, true, true, "alias with parameters");
+}
+
+/// Cases where simple-dns intentionally differs from bind9
+#[test]
+fn svcb_differences_from_bind9() {
+    // RFC 9460 section 2.4.2, the parameters of a record in AliasMode are ignored
+    let bytes = svcb_message(0, ROOT, &[(3, &[0])]);
+    assert_accepted(&bytes, false, true, "alias with a malformed parameter");
+
+    // bind9 does not look inside `ech`
+    for (case, value) in [("empty ech", &[][..]), ("ech length", &[0, 5, 1])] {
+        let bytes = svcb_message(1, ROOT, &[(5, value)]);
+        assert_accepted(&bytes, true, false, case);
+    }
+
+    // RFC 9460 section 14.3.2, the invalid key
+    let bytes = svcb_message(1, ROOT, &[(65535, &[])]);
+    assert_accepted(&bytes, true, false, "key 65535");
+}
+
+#[test]
+fn svcb_with_empty_hints_is_rejected() {
+    for key in [4, 6] {
+        let bytes = svcb_message(1, ROOT, &[(key, &[])]);
+        assert_accepted(&bytes, false, false, "empty hint");
+    }
+}
+
+#[test]
+fn svcb_with_compressed_target_is_rejected() {
+    // A pointer to the name in the question
+    let bytes = svcb_message(1, &[0xc0, 0x0c], &[]);
+    assert_accepted(&bytes, false, false, "compressed target");
+}
+
+#[test]
+fn svcb_with_no_default_alpn_and_no_alpn_is_rejected() {
+    let bytes = svcb_message(1, ROOT, &[(2, &[])]);
+    assert_accepted(&bytes, false, false, "no-default-alpn without alpn");
 }

@@ -46,7 +46,7 @@ impl<'a> WireParse<'a> for Question<'a> {
         let qtype = data.get_u16()?;
         let qclass = data.get_u16()?;
 
-        // Outside of mDNS the top bit is part of the class, which makes the class invalid
+        // Outside of mDNS the top bit is part of the class
         let unicast_response = options.mdns && qclass & 0x8000 != 0;
         let qclass = if unicast_response {
             qclass & 0x7FFF

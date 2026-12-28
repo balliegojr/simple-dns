@@ -108,7 +108,12 @@ impl<'a> Packet<'a> {
 
     /// Changes this packet into a reply packet by replacing its header
     pub fn into_reply(mut self) -> Self {
+        // RFC 1035 section 4.1.1 and RFC 4035 section 3.2.2
+        let flags =
+            self.header.z_flags & (PacketFlag::RECURSION_DESIRED | PacketFlag::CHECKING_DISABLED);
+
         self.header = Header::new_reply(self.header.id, self.header.opcode);
+        self.header.set_flags(flags);
         self
     }
 
@@ -156,6 +161,19 @@ impl<'a> Packet<'a> {
         let name_servers = Self::parse_section(&mut data, header.name_servers, options)?;
         let mut additional_records: Vec<ResourceRecord> =
             Self::parse_section(&mut data, header.additional_records, options)?;
+
+        // RFC 6891 section 6.1.1: at most one OPT record, in the additional section, owned by
+        // the root
+        let is_opt = |rr: &&ResourceRecord| rr.rdata.type_code() == crate::TYPE::OPT;
+        if answers.iter().chain(&name_servers).any(|rr| is_opt(&rr))
+            || additional_records.iter().filter(is_opt).count() > 1
+            || additional_records
+                .iter()
+                .filter(is_opt)
+                .any(|rr| !rr.name.get_labels().is_empty())
+        {
+            return Err(crate::SimpleDnsError::InvalidDnsPacket);
+        }
 
         header.extract_info_from_opt_rr(
             additional_records
@@ -258,6 +276,22 @@ impl<'a> Packet<'a> {
         out: &mut W,
         options: &WritingOptions,
     ) -> crate::Result<()> {
+        // Without an OPT record there are only the 4 bits of the header for the RCODE, and 12
+        // bits with one
+        let max_rcode = if self.header.opt.is_some() {
+            0x0FFF
+        } else {
+            0x000F
+        };
+        if u16::from(self.header.response_code) > max_rcode {
+            return Err(crate::SimpleDnsError::AttemptedInvalidOperation);
+        }
+
+        // The header has 4 bits for the OPCODE
+        if u16::from(self.header.opcode) > 0x000F {
+            return Err(crate::SimpleDnsError::AttemptedInvalidOperation);
+        }
+
         self.write_header(out, options)?;
 
         for e in &self.questions {
@@ -284,12 +318,16 @@ impl<'a> Packet<'a> {
     }
 
     fn write_header<T: Write>(&self, out: &mut T, options: &WritingOptions) -> crate::Result<()> {
+        let count = |len: usize| {
+            u16::try_from(len).map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)
+        };
+
         self.header.write_to(
             out,
-            self.questions.len() as u16,
-            self.answers.len() as u16,
-            self.name_servers.len() as u16,
-            self.additional_records.len() as u16 + u16::from(self.header.opt.is_some()),
+            count(self.questions.len())?,
+            count(self.answers.len())?,
+            count(self.name_servers.len())?,
+            count(self.additional_records.len() + usize::from(self.header.opt.is_some()))?,
             options,
         )
     }
@@ -392,5 +430,69 @@ mod tests {
         assert_eq!(2, parsed.questions.len());
         assert_eq!("_srv._udp.local", parsed.questions[0].qname.to_string());
         assert_eq!("_srv2._udp.local", parsed.questions[1].qname.to_string());
+    }
+
+    #[test]
+    fn rcode_above_15_requires_opt() {
+        let mut packet = Packet::new_reply(0);
+        *packet.rcode_mut() = crate::RCODE::BADVERS;
+        assert!(packet.build_bytes_vec().is_err());
+    }
+
+    #[test]
+    fn opcode_above_15_is_not_truncated() {
+        use crate::OPCODE;
+
+        let mut packet = Packet::new_query(0);
+        *packet.opcode_mut() = OPCODE::Unknown(15);
+        let bytes = packet.build_bytes_vec().unwrap();
+        assert_eq!(OPCODE::Unknown(15), Packet::parse(&bytes).unwrap().opcode());
+
+        *packet.opcode_mut() = OPCODE::Unknown(16);
+        assert!(packet.build_bytes_vec().is_err());
+    }
+
+    #[test]
+    fn section_count_is_not_truncated() {
+        use crate::{lib::vec, Name, Question};
+
+        let question = Question::new(
+            Name::new_unchecked("a"),
+            TYPE::A.into(),
+            CLASS::IN.into(),
+            false,
+        );
+        let mut packet = Packet::new_reply(0);
+        packet.questions = vec![question; 65536];
+        assert!(packet.build_bytes_vec().is_err());
+    }
+
+    #[test]
+    fn opt_must_be_unique_root_and_additional() {
+        use crate::dns::test_utils::{assert_rejected, message, record, ROOT};
+
+        let opt = record(ROOT, 41, 512, 0, &[]);
+        assert!(Packet::parse(&message([&[], &[], core::slice::from_ref(&opt)])).is_ok());
+
+        assert_rejected(&message([&[], &[], &[opt.clone(), opt.clone()]]));
+        assert_rejected(&message([core::slice::from_ref(&opt), &[], &[]]));
+        assert_rejected(&message([&[], &[opt], &[]]));
+        assert_rejected(&message([
+            &[],
+            &[],
+            &[record(b"\x01a\x00", 41, 512, 0, &[])],
+        ]));
+    }
+
+    #[test]
+    fn reply_copies_rd_and_cd() {
+        let mut query = Packet::new_query(1);
+        query.set_flags(PacketFlag::RECURSION_DESIRED | PacketFlag::CHECKING_DISABLED);
+        query.set_flags(PacketFlag::AUTHENTIC_DATA);
+
+        let reply = query.into_reply();
+        assert!(reply.has_flags(PacketFlag::RESPONSE));
+        assert!(reply.has_flags(PacketFlag::RECURSION_DESIRED | PacketFlag::CHECKING_DISABLED));
+        assert!(!reply.has_flags(PacketFlag::AUTHENTIC_DATA));
     }
 }

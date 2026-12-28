@@ -21,7 +21,9 @@ impl<'a, W: Write> WireWriter<'a> for Plain<'_, W> {
     }
 
     fn write_rdata(&mut self, rdata: &'a RData<'a>, options: &WritingOptions) -> crate::Result<()> {
-        self.write_all(&(rdata.len() as u16).to_be_bytes())?;
+        let len = u16::try_from(rdata.len())
+            .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
+        self.write_all(&len.to_be_bytes())?;
         rdata.write_to(self, options)
     }
 }

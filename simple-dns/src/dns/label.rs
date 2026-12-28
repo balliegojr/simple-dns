@@ -4,7 +4,7 @@ use crate::{
     dns::MAX_SERVICE_NAME_LENGTH,
     lib::{
         fmt::{Debug, Display, Formatter, Result as FmtResult},
-        Cow, Hash, String, ToString, Vec,
+        Cow, Hash, ToString, Vec,
     },
 };
 
@@ -27,9 +27,9 @@ use super::MAX_LABEL_LENGTH;
 /// host name (unicode, dots, spaces), use [`Label::new`] or [`Label::new_unchecked`] and
 /// [`Name::new_with_labels`](crate::Name::new_with_labels).
 ///
-/// The `Display` implementation uses [`std::string::String::from_utf8_lossy`] to display the
-/// label, and escapes `.` as `\.` and `\` as `\\`, so that labels joined in a [`Name`](crate::Name)
-/// can be told apart from the dots that separate them (RFC 6763 section 4.3).
+/// The `Display` implementation escapes `.` as `\.` and `\` as `\\`, so that labels joined in a
+/// [`Name`](crate::Name) can be told apart from the dots that separate them (RFC 6763 section 4.3),
+/// and writes the octets that are not UTF-8 as `\DDD`.
 #[derive(Eq, Clone)]
 pub struct Label<'a> {
     pub(crate) data: Cow<'a, [u8]>,
@@ -269,19 +269,25 @@ impl Display for Label<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         use core::fmt::Write;
 
-        let s = String::from_utf8_lossy(&self.data);
-        for c in s.chars() {
-            match c {
-                '.' => {
-                    f.write_char('\\')?;
-                    f.write_char(c)?;
+        for chunk in self.data.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                match c {
+                    '.' => {
+                        f.write_char('\\')?;
+                        f.write_char(c)?;
+                    }
+                    '\\' => {
+                        f.write_str(r"\\")?;
+                    }
+                    _ => {
+                        f.write_char(c)?;
+                    }
                 }
-                '\\' => {
-                    f.write_str(r"\\")?;
-                }
-                _ => {
-                    f.write_char(c)?;
-                }
+            }
+
+            // Octets that are not UTF-8 are escaped, RFC 4343 section 2.1
+            for byte in chunk.invalid() {
+                write!(f, "\\{byte:03}")?;
             }
         }
 
@@ -407,7 +413,7 @@ mod tests {
         let input = b"invalid\xF0\x90\x80label";
         let label = Label::new_unchecked(input);
 
-        assert_eq!(label.to_string(), "invalid�label");
+        assert_eq!(label.to_string(), r"invalid\240\144\128label");
     }
 
     #[test]
@@ -518,5 +524,16 @@ mod tests {
         assert!(!label(&"\u{e9}".repeat(32)).is_valid_instance_label());
         // 31 x 2-byte characters + 1 ASCII = 63 octets
         assert!(label(&("\u{e9}".repeat(31) + "a")).is_valid_instance_label());
+    }
+
+    #[test]
+    fn names_that_are_not_utf8_survive_text() {
+        use crate::Name;
+
+        let name = Name::new(r"caf\233.a\255b.local").unwrap();
+        let text = name.to_string();
+        assert_eq!(r"caf\233.a\255b.local", text);
+        assert_eq!(name, Name::new(&text).unwrap());
+        assert_eq!("café.local", Name::new("café.local").unwrap().to_string());
     }
 }

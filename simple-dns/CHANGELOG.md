@@ -1,6 +1,20 @@
 # Unreleased
 
 ### Fix
+- Writing fails, instead of truncating values, for an OPCODE above 15, an RCODE that does not fit (above 15 without an
+  OPT record) and for section counts or lengths that are too large
+- The names in RP, AFSDB, RT and NSAP-PTR records are no longer compressed outside of mDNS
+- Records with any class, ISDN records without a subaddress, X25 records, NSAP addresses of any
+  length and IPSECKEY or LOC records in an unknown format are accepted
+- Record data with leftover bytes, misplaced or repeated OPT records, malformed SVCB parameters,
+  empty NSEC bitmap blocks and invalid CAA tags are rejected
+- SVCB and HTTPS records with a compressed target name, empty address hints or `no-default-alpn`
+  without `alpn` are rejected (RFC 9460)
+- A TTL with the top bit set is read as zero (RFC 2181)
+- Name labels that are not UTF-8 are displayed as `\DDD` escapes, so the text gives back the same
+  name
+- `into_reply` copies the RD and CD bits
+- `QTYPE::MAILA` matches MD and MF records instead of MX
 - An OPCODE or RCODE without a variant of its own is kept when a packet is written again. Before,
   OPCODE 3 was written as 6 and RCODE 11 as FormatError [#102]
 - The OPT TTL follows the RFC 6891 layout: the extended RCODE is in the top byte and the EDNS
@@ -28,15 +42,24 @@
 - `Name::new_mdns`, for names one octet longer than DNS allows
 - `DNAME` and `PX` record types
 - `SimpleDnsError::TooManyQuestions`
+- `NSAP::gosip` and `GosipNsap`, to read the fields of an address in the US GOSIP format
 
 ### Deprecated
 - `Packet::write_compressed_to` and `Packet::build_bytes_vec_compressed`, use the functions that
   take `WritingOptions`
 
 ### Breaking
+- `CLASS` has a new variant, `Unknown(u16)`, and can no longer be cast with `as`, use `u16::from`
+  instead. `CLASS` is built with `From<u16>`, and `SimpleDnsError::InvalidClass` was removed
+- Without mDNS, a set cache-flush or unicast-response bit is now part of an unknown class
+- `ISDN::sa` is now an `Option`
+- `rdata::NSAP` holds the address bytes instead of its fields, and has a lifetime. `NSAP::gosip`
+  gives the fields of a US GOSIP address
+- `RData` has a new variant, `X25`
+- `SVCParam::Ech` is now `SVCParam::EchConfigList`, and holds the whole `ECHConfigList` including
+  its 2 octet length, which the previous variant left out [#92]
 - mDNS behaviour must be enabled with `ParsingOptions::mdns` and `WritingOptions::mdns`. Without it:
-  - the cache-flush and unicast-response bits are not written, and a packet that has them fails to
-    parse with `SimpleDnsError::InvalidClass`
+  - the cache-flush and unicast-response bits are not written, and are read as part of the class
   - a query with more than one question fails to parse with `SimpleDnsError::TooManyQuestions`
     (RFC 9619)
 - With mDNS enabled, parsing a name that is not UTF-8 fails with

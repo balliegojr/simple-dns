@@ -98,7 +98,9 @@ impl<'a> WireWrite<'a> for CharacterString<'a> {
         out: &mut W,
         _options: &WritingOptions,
     ) -> crate::Result<()> {
-        out.write_all(&[self.data.len() as u8])?;
+        let len = u8::try_from(self.data.len())
+            .map_err(|_| crate::SimpleDnsError::InvalidCharacterString)?;
+        out.write_all(&[len])?;
         out.write_all(&self.data)
     }
 }
