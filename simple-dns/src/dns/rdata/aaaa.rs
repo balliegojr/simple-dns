@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::Ipv6Addr,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -18,7 +19,7 @@ impl RR for AAAA {
 }
 
 impl WireParse<'_> for AAAA {
-    fn parse(data: &mut BytesBuffer) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -27,7 +28,11 @@ impl WireParse<'_> for AAAA {
 }
 
 impl<'a> WireWrite<'a> for AAAA {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.address.to_be_bytes())
     }
 }
@@ -71,9 +76,11 @@ mod tests {
         };
 
         let mut bytes = Vec::new();
-        assert!(aaaa.write_to(&mut Plain(&mut bytes)).is_ok());
+        assert!(aaaa
+            .write_to(&mut Plain(&mut bytes), &Default::default())
+            .is_ok());
 
-        let aaaa = AAAA::parse(&mut BytesBuffer::new(&bytes));
+        let aaaa = AAAA::parse(&mut BytesBuffer::new(&bytes), &mut Default::default());
         assert!(aaaa.is_ok());
         let aaaa = aaaa.unwrap();
 
@@ -89,7 +96,12 @@ mod tests {
         let sample_file = std::fs::read("samples/zonefile/AAAA.sample")?;
         let sample_ip: u128 = "fd92:7065:b8e:ffff::5".parse::<Ipv6Addr>()?.into();
 
-        let sample_rdata = match ResourceRecord::parse(&mut BytesBuffer::new(&sample_file))?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut BytesBuffer::new(&sample_file),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::AAAA(rdata) => rdata,
             _ => unreachable!(),
         };

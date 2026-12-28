@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -31,12 +32,12 @@ impl MX<'_> {
 }
 
 impl<'a> WireParse<'a> for MX<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let preference = data.get_u16()?;
-        let exchange = Name::parse(data)?;
+        let exchange = Name::parse(data, options)?;
 
         Ok(Self {
             preference,
@@ -46,9 +47,13 @@ impl<'a> WireParse<'a> for MX<'a> {
 }
 
 impl<'a> WireWrite<'a> for MX<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.preference.to_be_bytes())?;
-        self.exchange.write_to(out)
+        self.exchange.write_to(out, options)
     }
 }
 
@@ -74,9 +79,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(mx.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(mx
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let mx = MX::parse(&mut data[..].into());
+        let mx = MX::parse(&mut data[..].into(), &mut Default::default());
         assert!(mx.is_ok());
         let mx = mx.unwrap();
 
@@ -91,7 +98,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/MX.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::MX(rdata) => rdata,
             _ => unreachable!(),
         };

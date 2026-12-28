@@ -5,45 +5,15 @@
 /// size of the value read.
 ///
 /// `peek_*` functions return the value at the specified offset without advancing the buffer position.
-///
-/// A pointer budget bounds the compression pointers that all the names of a message follow. Labels
-/// are not counted. See [`BytesBuffer::with_budget`].
 #[derive(Debug, Clone)]
 pub struct BytesBuffer<'a> {
     data: &'a [u8],
     offset: usize,
-    ptr_budget: usize,
 }
 
 impl<'a> BytesBuffer<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            offset: 0,
-            ptr_budget: u32::MAX as usize,
-        }
-    }
-
-    /// Returns a new buffer whose names follow at most `ptr_budget` compression pointers
-    ///
-    /// Derived buffers start with the budget left in this one. A parser that reads names from a
-    /// derived buffer must give what is left back with [`BytesBuffer::set_budget`].
-    pub fn with_budget(data: &'a [u8], ptr_budget: usize) -> Self {
-        Self {
-            data,
-            offset: 0,
-            ptr_budget,
-        }
-    }
-
-    /// Returns how many compression pointers can still be followed
-    pub fn budget(&self) -> usize {
-        self.ptr_budget
-    }
-
-    /// Sets how many compression pointers can still be followed
-    pub fn set_budget(&mut self, ptr_budget: usize) {
-        self.ptr_budget = ptr_budget
+        Self { data, offset: 0 }
     }
 
     /// Returns `true` if there are more bytes remaining to read.
@@ -70,7 +40,6 @@ impl<'a> BytesBuffer<'a> {
         Ok(Self {
             data: self.data,
             offset: position,
-            ptr_budget: self.ptr_budget,
         })
     }
 
@@ -85,7 +54,6 @@ impl<'a> BytesBuffer<'a> {
         let buffer = Self {
             data: &self.data[..self.offset + offset],
             offset: self.offset,
-            ptr_budget: self.ptr_budget,
         };
         self.offset += offset;
 

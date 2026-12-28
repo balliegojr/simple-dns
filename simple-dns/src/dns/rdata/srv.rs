@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     Name,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -40,14 +41,14 @@ impl SRV<'_> {
 }
 
 impl<'a> WireParse<'a> for SRV<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let priority = data.get_u16()?;
         let weight = data.get_u16()?;
         let port = data.get_u16()?;
-        let target = Name::parse(data)?;
+        let target = Name::parse(data, options)?;
 
         Ok(Self {
             priority,
@@ -59,12 +60,17 @@ impl<'a> WireParse<'a> for SRV<'a> {
 }
 
 impl<'a> WireWrite<'a> for SRV<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.priority.to_be_bytes())?;
         out.write_all(&self.weight.to_be_bytes())?;
         out.write_all(&self.port.to_be_bytes())?;
 
-        self.target.write_to(&mut out.as_plain())
+        let options = options.disable_compression_if_dns();
+        self.target.write_to(out, &options)
     }
 }
 
@@ -92,9 +98,11 @@ mod tests {
         };
 
         let mut bytes = Vec::new();
-        assert!(srv.write_to(&mut Plain(&mut bytes)).is_ok());
+        assert!(srv
+            .write_to(&mut Plain(&mut bytes), &Default::default())
+            .is_ok());
 
-        let srv = SRV::parse(&mut bytes[..].into());
+        let srv = SRV::parse(&mut bytes[..].into(), &mut Default::default());
         assert!(srv.is_ok());
         let srv = srv.unwrap();
 
@@ -110,7 +118,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/SRV.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::SRV(rdata) => rdata,
             _ => unreachable!(),
         };

@@ -1,7 +1,7 @@
 use std::{future::Future, sync::Arc};
 use tokio::{select, spawn, sync::RwLock};
 
-use simple_dns::{header_buffer, Packet, PacketFlag, ResourceRecord};
+use simple_dns::{header_buffer, PacketFlag, ResourceRecord, WritingOptions};
 
 use crate::{
     build_reply,
@@ -117,12 +117,14 @@ impl SimpleMdnsResponder {
                 return Ok(());
             }
 
-            match Packet::parse(&recv_buffer[..count]) {
+            match crate::parse_packet(&recv_buffer[..count]) {
                 Ok(packet) => {
                     if let Some((reply_packet, unicast_response)) =
                         build_reply(packet, &*resources.read().await)
                     {
-                        let reply = match reply_packet.build_bytes_vec_compressed() {
+                        let reply = match reply_packet.build_bytes_vec_with(
+                            WritingOptions::default().mdns().with_compression(),
+                        ) {
                             Ok(reply) => reply,
                             Err(err) => {
                                 log::error!("Failed to build reply {err}");

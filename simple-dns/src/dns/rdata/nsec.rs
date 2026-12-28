@@ -4,6 +4,7 @@ use crate::{
     lib::{BTreeMap, Cow, Vec},
     Name,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::{RR, TYPE};
 
@@ -30,11 +31,11 @@ impl RR for NSEC<'_> {
 }
 
 impl<'a> WireParse<'a> for NSEC<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
-        let next_name = Name::parse(data)?;
+        let next_name = Name::parse(data, options)?;
         let mut type_bit_maps = Vec::new();
         let mut prev_window_block = None;
 
@@ -69,8 +70,13 @@ impl<'a> WireParse<'a> for NSEC<'a> {
 }
 
 impl<'a> WireWrite<'a> for NSEC<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.next_name.write_to(&mut out.as_plain())?;
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        let options = options.disable_compression_if_dns();
+        self.next_name.write_to(out, &options)?;
 
         let mut sorted = self.type_bit_maps.clone();
         sorted.sort_by_key(|a| a.window_block);
@@ -214,9 +220,10 @@ mod tests {
             }],
         };
         let mut data = Vec::new();
-        nsec.write_to(&mut Plain(&mut data)).unwrap();
+        nsec.write_to(&mut Plain(&mut data), &Default::default())
+            .unwrap();
 
-        let nsec = NSEC::parse(&mut data[..].into()).unwrap();
+        let nsec = NSEC::parse(&mut data[..].into(), &mut Default::default()).unwrap();
         assert_eq!(nsec.next_name, Name::new("host.example.com.").unwrap());
         assert_eq!(nsec.type_bit_maps.len(), 1);
         assert_eq!(nsec.type_bit_maps[0].window_block, 0);
@@ -240,7 +247,8 @@ mod tests {
         };
 
         let mut buffer = Vec::new();
-        nsec.write_to(&mut Plain(&mut buffer)).unwrap();
+        nsec.write_to(&mut Plain(&mut buffer), &Default::default())
+            .unwrap();
         assert_eq!(buffer.len(), nsec.len());
     }
 
@@ -250,7 +258,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/NSEC.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::NSEC(rdata) => rdata,
             _ => unreachable!(),
         };

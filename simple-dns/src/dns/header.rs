@@ -1,4 +1,5 @@
 use crate::{bytes_buffer::BytesBuffer, lib::Write, rdata::OPT, ResourceRecord};
+use crate::{ParsingOptions, WritingOptions};
 
 use super::{PacketFlag, OPCODE, RCODE};
 
@@ -73,10 +74,11 @@ impl<'a> Header<'a> {
     }
 
     /// Parse a slice of 12 bytes into a Packet header
-    pub fn parse(data: &mut BytesBuffer) -> crate::Result<Self> {
+    pub fn parse(data: &mut BytesBuffer, options: &mut ParsingOptions) -> crate::Result<Self> {
         let id = data.get_u16()?;
         let flags = data.get_u16()?;
-        if flags & masks::RESERVED_MASK != 0 {
+        // mDNS requires the Z bit to be ignored, RFC 6762 section 18.8
+        if !options.mdns && flags & masks::RESERVED_MASK != 0 {
             return Err(crate::SimpleDnsError::InvalidHeaderData);
         }
 
@@ -104,6 +106,7 @@ impl<'a> Header<'a> {
         answers: u16,
         name_servers: u16,
         additional_records: u16,
+        _options: &WritingOptions,
     ) -> crate::Result<()> {
         buffer.write_all(&self.id.to_be_bytes())?;
         buffer.write_all(&self.get_flags().to_be_bytes())?;
@@ -161,7 +164,9 @@ mod tests {
         header.set_flags(PacketFlag::TRUNCATION | PacketFlag::RECURSION_DESIRED);
 
         let mut buf = vec![];
-        header.write_to(&mut buf, 0, 0, 0, 0).unwrap();
+        header
+            .write_to(&mut buf, 0, 0, 0, 0, &Default::default())
+            .unwrap();
 
         assert_eq!(
             b"\xff\xff\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00",
@@ -172,7 +177,7 @@ mod tests {
     #[test]
     fn parse_example_query() {
         let buffer = b"\xff\xff\x03\x00\x00\x02\x00\x02\x00\x02\x00\x02";
-        let header = Header::parse(&mut buffer[..].into()).unwrap();
+        let header = Header::parse(&mut buffer[..].into(), &mut Default::default()).unwrap();
 
         assert_eq!(u16::MAX, header.id);
         assert_eq!(OPCODE::StandardQuery, header.opcode);
@@ -223,11 +228,14 @@ mod tests {
         header.response_code = RCODE::BADVERS;
 
         let mut buffer = vec![];
-        header.write_to(&mut buffer, 0, 0, 0, 0).unwrap();
+        header
+            .write_to(&mut buffer, 0, 0, 0, 0, &Default::default())
+            .unwrap();
 
         assert_ne!(RCODE::BADVERS, header_buffer::rcode(&buffer[..]).unwrap());
 
-        let header = Header::parse(&mut buffer[..].into()).expect("Header parsing failed");
+        let header = Header::parse(&mut buffer[..].into(), &mut Default::default())
+            .expect("Header parsing failed");
         assert_eq!(RCODE::NoError, header.response_code);
         assert!(header.has_flags(PacketFlag::RESPONSE));
     }

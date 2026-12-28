@@ -29,6 +29,8 @@ pub enum SimpleDnsError {
     InvalidUtf8String(FromUtf8Error),
     /// The names of a packet follow more compression pointers than the parser allows
     NameDecodeLimitExceeded,
+    /// A DNS message with OPCODE 0 has more than one question, see RFC 9619
+    TooManyQuestions,
 }
 
 impl From<TryFromSliceError> for SimpleDnsError {
@@ -83,6 +85,9 @@ impl Display for SimpleDnsError {
                     f,
                     "Names of the packet follow too many compression pointers"
                 )
+            }
+            SimpleDnsError::TooManyQuestions => {
+                write!(f, "A query can not have more than one question")
             }
         }
     }

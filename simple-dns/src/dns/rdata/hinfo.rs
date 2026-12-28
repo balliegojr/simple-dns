@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{CharacterString, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -31,21 +32,25 @@ impl HINFO<'_> {
 }
 
 impl<'a> WireParse<'a> for HINFO<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
-        let cpu = CharacterString::parse(data)?;
-        let os = CharacterString::parse(data)?;
+        let cpu = CharacterString::parse(data, options)?;
+        let os = CharacterString::parse(data, options)?;
 
         Ok(Self { cpu, os })
     }
 }
 
 impl<'a> WireWrite<'a> for HINFO<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.cpu.write_to(out)?;
-        self.os.write_to(out)
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.cpu.write_to(out, options)?;
+        self.os.write_to(out, options)
     }
 }
 
@@ -71,9 +76,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(hinfo.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(hinfo
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let hinfo = HINFO::parse(&mut (&data[..]).into());
+        let hinfo = HINFO::parse(&mut (&data[..]).into(), &mut Default::default());
         assert!(hinfo.is_ok());
         let hinfo = hinfo.unwrap();
 
@@ -88,10 +95,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/HINFO.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::HINFO(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::HINFO(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.cpu, "Generic PC clone".try_into()?);
         assert_eq!(sample_rdata.os, "NetBSD-1.4".try_into()?);

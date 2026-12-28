@@ -3,6 +3,7 @@ use crate::{
     dns::{Wire, WireParse, WireWrite, WireWriter},
     Name,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -20,12 +21,12 @@ impl RR for KX<'_> {
 }
 
 impl<'a> WireParse<'a> for KX<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
         let preference = data.get_u16()?;
-        let exchanger = Name::parse(data)?;
+        let exchanger = Name::parse(data, options)?;
         Ok(Self {
             preference,
             exchanger,
@@ -34,9 +35,14 @@ impl<'a> WireParse<'a> for KX<'a> {
 }
 
 impl<'a> WireWrite<'a> for KX<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.preference.to_be_bytes())?;
-        self.exchanger.write_to(&mut out.as_plain())?;
+        let options = options.disable_compression_if_dns();
+        self.exchanger.write_to(out, &options)?;
         Ok(())
     }
 }
@@ -74,9 +80,10 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        kx.write_to(&mut Plain(&mut data)).unwrap();
+        kx.write_to(&mut Plain(&mut data), &Default::default())
+            .unwrap();
 
-        let kx = KX::parse(&mut (&data[..]).into()).unwrap();
+        let kx = KX::parse(&mut (&data[..]).into(), &mut Default::default()).unwrap();
         assert_eq!(kx.preference, 5);
         assert_eq!(kx.exchanger, Name::new("example.com.").unwrap());
     }
@@ -87,10 +94,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/KX.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::KX(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::KX(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.preference, 5);
         assert_eq!(sample_rdata.exchanger, Name::new("example.com.")?);

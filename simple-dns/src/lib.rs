@@ -135,13 +135,13 @@ pub mod testing {
     #[allow(private_bounds)]
     pub fn parse<'a, T: WireParse<'a>>(bytes: &'a [u8]) -> T {
         let mut data = crate::bytes_buffer::BytesBuffer::new(bytes);
-        T::parse(&mut data).expect("Failed to parse")
+        T::parse(&mut data, &mut Default::default()).expect("Failed to parse")
     }
 
     #[allow(private_bounds)]
     pub fn get_bytes<'a, T: WireWrite<'a>>(data: &'a T) -> Vec<u8> {
         let mut bytes = Vec::new();
-        data.write_to(&mut crate::Plain(&mut bytes))
+        data.write_to(&mut crate::Plain(&mut bytes), &Default::default())
             .expect("Failed to write to vec");
         bytes
     }

@@ -215,6 +215,26 @@ fn minfo_bind9_compatible() {
 }
 
 #[test]
+fn dname_bind9_compatible() {
+    let text = "example.com.";
+    let rdata = DNAME(Name::new_unchecked("example.com"));
+
+    check_bind9!(DNAME, rdata, text);
+}
+
+#[test]
+fn px_bind9_compatible() {
+    let text = "10 map822.example. mapx400.example.";
+    let rdata = PX {
+        preference: 10,
+        map822: Name::new_unchecked("map822.example"),
+        mapx400: Name::new_unchecked("mapx400.example"),
+    };
+
+    check_bind9!(PX, rdata, text);
+}
+
+#[test]
 fn mx_bind9_compatible() {
     let text = "10 exchange.";
     let rdata = MX {

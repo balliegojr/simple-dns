@@ -1,5 +1,7 @@
 use simple_dns::rdata::*;
-use simple_dns::{Name, Packet, Question, ResourceRecord, CLASS, OPCODE, RCODE, TYPE};
+use simple_dns::{
+    Name, Packet, Question, ResourceRecord, WritingOptions, CLASS, OPCODE, RCODE, TYPE,
+};
 
 use crate::message::{accepts_message, parse_edns, render_edns, Edns};
 
@@ -71,7 +73,9 @@ fn opt_written_by_simple_dns_is_bind9_compatible() {
         });
 
         let plain = packet.build_bytes_vec().unwrap();
-        let compressed = packet.build_bytes_vec_compressed().unwrap();
+        let compressed = packet
+            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .unwrap();
 
         assert_eq!(expected, parse_edns(&plain));
         assert_eq!(expected, parse_edns(&compressed));
@@ -112,7 +116,9 @@ fn assert_name_written_in_full(rdata: RData<'static>, text: &str) {
         60,
         rdata,
     ));
-    let bytes = packet.build_bytes_vec_compressed().unwrap();
+    let bytes = packet
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .unwrap();
 
     // The owner is a pointer to the question
     let owner = 12

@@ -3,6 +3,7 @@ use crate::{
     lib::{Hash, Hasher},
     QCLASS, QTYPE,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::{rdata::RData, Name, Wire, WireParse, WireWrite, WireWriter, CLASS, TYPE};
 use core::fmt::Debug;
@@ -85,16 +86,16 @@ impl<'a> ResourceRecord<'a> {
 
 impl<'a> WireParse<'a> for ResourceRecord<'a> {
     // Disable redundant length check.
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
-        let name = Name::parse(data)?;
+        let name = Name::parse(data, options)?;
 
         let class_value = data.peek_u16_in(2)?;
         let ttl = data.peek_u32_in(4)?;
 
-        let rdata = RData::parse(data)?;
+        let rdata = RData::parse(data, options)?;
 
         if rdata.type_code() == TYPE::OPT {
             Ok(Self {
@@ -105,8 +106,14 @@ impl<'a> WireParse<'a> for ResourceRecord<'a> {
                 cache_flush: false,
             })
         } else {
-            let cache_flush = class_value & flag::CACHE_FLUSH == flag::CACHE_FLUSH;
-            let class = (class_value & !flag::CACHE_FLUSH).try_into()?;
+            // Outside of mDNS the top bit is part of the class, which makes the class invalid
+            let cache_flush = options.mdns && class_value & flag::CACHE_FLUSH != 0;
+            let class = if cache_flush {
+                class_value & !flag::CACHE_FLUSH
+            } else {
+                class_value
+            }
+            .try_into()?;
 
             Ok(Self {
                 name,
@@ -120,14 +127,18 @@ impl<'a> WireParse<'a> for ResourceRecord<'a> {
 }
 
 impl<'a> WireWrite<'a> for ResourceRecord<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.name.write_to(out)?;
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.name.write_to(out, options)?;
         out.write_all(&u16::from(self.rdata.type_code()).to_be_bytes())?;
 
         if let RData::OPT(ref opt) = self.rdata {
             out.write_all(&opt.udp_packet_size.to_be_bytes())?;
         } else {
-            let class = if self.cache_flush {
+            let class = if self.cache_flush && options.mdns {
                 ((self.class as u16) | flag::CACHE_FLUSH).to_be_bytes()
             } else {
                 (self.class as u16).to_be_bytes()
@@ -137,7 +148,7 @@ impl<'a> WireWrite<'a> for ResourceRecord<'a> {
         }
 
         out.write_all(&self.ttl.to_be_bytes())?;
-        out.write_rdata(&self.rdata)
+        out.write_rdata(&self.rdata, options)
     }
 }
 
@@ -178,7 +189,8 @@ mod tests {
     #[test]
     fn test_parse() {
         let bytes = b"\x04_srv\x04_udp\x05local\x00\x00\x01\x00\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff";
-        let rr = ResourceRecord::parse(&mut BytesBuffer::new(bytes)).unwrap();
+        let rr =
+            ResourceRecord::parse(&mut BytesBuffer::new(bytes), &mut Default::default()).unwrap();
 
         assert_eq!("_srv._udp.local", rr.name.to_string());
         assert_eq!(CLASS::IN, rr.class);
@@ -206,10 +218,12 @@ mod tests {
         assert_eq!(rr.rdata.len(), 0);
 
         let mut data = Vec::new();
-        rr.write_to(&mut Plain(&mut data)).expect("failed to write");
+        rr.write_to(&mut Plain(&mut data), &Default::default())
+            .expect("failed to write");
 
         let parsed_rr =
-            ResourceRecord::parse(&mut BytesBuffer::new(&data)).expect("failed to parse");
+            ResourceRecord::parse(&mut BytesBuffer::new(&data), &mut Default::default())
+                .expect("failed to parse");
         assert_eq!(parsed_rr.rdata.type_code(), TYPE::A);
         assert_eq!(parsed_rr.rdata.len(), 0);
         assert!(matches!(parsed_rr.rdata, RData::Empty(TYPE::A)));
@@ -218,7 +232,11 @@ mod tests {
     #[test]
     fn test_cache_flush_parse() {
         let bytes = b"\x04_srv\x04_udp\x05local\x00\x00\x01\x80\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff";
-        let rr = ResourceRecord::parse(&mut BytesBuffer::new(bytes)).unwrap();
+        let rr = ResourceRecord::parse(
+            &mut BytesBuffer::new(bytes),
+            &mut ParsingOptions::default().mdns(),
+        )
+        .unwrap();
 
         assert_eq!(CLASS::IN, rr.class);
         assert!(rr.cache_flush);
@@ -237,7 +255,9 @@ mod tests {
             cache_flush: false,
         };
 
-        assert!(rr.write_to(&mut Plain(&mut out)).is_ok());
+        assert!(rr
+            .write_to(&mut Plain(&mut out), &Default::default())
+            .is_ok());
         assert_eq!(
             b"\x04_srv\x04_udp\x05local\x00\x00\x00\x00\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff",
             &out[..]
@@ -258,7 +278,9 @@ mod tests {
             cache_flush: true,
         };
 
-        assert!(rr.write_to(&mut Plain(&mut out)).is_ok());
+        assert!(rr
+            .write_to(&mut Plain(&mut out), &WritingOptions::default().mdns())
+            .is_ok());
         assert_eq!(
             b"\x04_srv\x04_udp\x05local\x00\x00\x00\x80\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff",
             &out[..]
@@ -352,7 +374,7 @@ mod tests {
             let bytes = std::fs::read(file_path?.path())?;
             let mut data = BytesBuffer::new(&bytes);
             while data.has_remaining() {
-                crate::ResourceRecord::parse(&mut data)?;
+                crate::ResourceRecord::parse(&mut data, &mut Default::default())?;
             }
         }
 
@@ -378,12 +400,14 @@ mod tests {
 
         // (A) misplaced record: pre-sized Vec cursor
         let mut c = std::io::Cursor::new(vec![0u8; 300]);
-        q.write_compressed_to(&mut c).unwrap();
+        q.write_to_with(&mut c, WritingOptions::default().with_compression())
+            .unwrap();
         assert_eq!(c.into_inner().len(), 300);
 
         // (B) panic: 512-byte slice cursor
         let mut buf = [0u8; 512];
         let mut c = crate::cursor::Cursor::new(&mut buf[..]);
-        q.write_compressed_to(&mut c).unwrap();
+        q.write_to_with(&mut c, WritingOptions::default().with_compression())
+            .unwrap();
     }
 }

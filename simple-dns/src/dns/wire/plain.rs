@@ -1,4 +1,5 @@
 use super::WireWriter;
+use crate::WritingOptions;
 use crate::{lib::Write, rdata::RData, Label, Wire, WireWrite};
 
 /// Writes without name compression
@@ -19,8 +20,8 @@ impl<'a, W: Write> WireWriter<'a> for Plain<'_, W> {
         None
     }
 
-    fn write_rdata(&mut self, rdata: &'a RData<'a>) -> crate::Result<()> {
+    fn write_rdata(&mut self, rdata: &'a RData<'a>, options: &WritingOptions) -> crate::Result<()> {
         self.write_all(&(rdata.len() as u16).to_be_bytes())?;
-        rdata.write_to(self)
+        rdata.write_to(self, options)
     }
 }

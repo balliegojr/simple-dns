@@ -3,6 +3,7 @@ use crate::{
     dns::{Name, Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -34,7 +35,7 @@ impl RR for RRSIG<'_> {
 }
 
 impl<'a> WireParse<'a> for RRSIG<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -46,7 +47,7 @@ impl<'a> WireParse<'a> for RRSIG<'a> {
         let signature_inception = data.get_u32()?;
         let key_tag = data.get_u16()?;
 
-        let signer_name = Name::parse(data)?;
+        let signer_name = Name::parse(data, options)?;
         let signature = Cow::Borrowed(data.get_remaining());
 
         Ok(Self {
@@ -64,7 +65,11 @@ impl<'a> WireParse<'a> for RRSIG<'a> {
 }
 
 impl<'a> WireWrite<'a> for RRSIG<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&self.type_covered.to_be_bytes())?;
         out.write_all(&[self.algorithm])?;
         out.write_all(&[self.labels])?;
@@ -72,7 +77,8 @@ impl<'a> WireWrite<'a> for RRSIG<'a> {
         out.write_all(&self.signature_expiration.to_be_bytes())?;
         out.write_all(&self.signature_inception.to_be_bytes())?;
         out.write_all(&self.key_tag.to_be_bytes())?;
-        self.signer_name.write_to(&mut out.as_plain())?;
+        self.signer_name
+            .write_to(out, &options.disable_compression())?;
         out.write_all(&self.signature)?;
 
         Ok(())
@@ -125,8 +131,10 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        rrsig.write_to(&mut Plain(&mut data)).unwrap();
-        let rrsig2 = RRSIG::parse(&mut data[..].into()).unwrap();
+        rrsig
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .unwrap();
+        let rrsig2 = RRSIG::parse(&mut data[..].into(), &mut Default::default()).unwrap();
         assert_eq!(rrsig, rrsig2);
     }
 
@@ -136,7 +144,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/RRSIG.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::RRSIG(rdata) => rdata,
             _ => unreachable!(),
         };

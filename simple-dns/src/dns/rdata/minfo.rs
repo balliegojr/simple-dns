@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -30,21 +31,25 @@ impl MINFO<'_> {
 }
 
 impl<'a> WireParse<'a> for MINFO<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
-        let rmailbox = Name::parse(data)?;
-        let emailbox = Name::parse(data)?;
+        let rmailbox = Name::parse(data, options)?;
+        let emailbox = Name::parse(data, options)?;
 
         Ok(Self { rmailbox, emailbox })
     }
 }
 
 impl<'a> WireWrite<'a> for MINFO<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.rmailbox.write_to(out)?;
-        self.emailbox.write_to(out)
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.rmailbox.write_to(out, options)?;
+        self.emailbox.write_to(out, options)
     }
 }
 
@@ -70,9 +75,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(minfo.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(minfo
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let minfo = MINFO::parse(&mut (&data[..]).into());
+        let minfo = MINFO::parse(&mut (&data[..]).into(), &mut Default::default());
         assert!(minfo.is_ok());
         let minfo = minfo.unwrap();
 

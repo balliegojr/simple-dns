@@ -5,6 +5,7 @@ use crate::{
     lib::Vec,
     RCODE,
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -42,7 +43,7 @@ impl RR for OPT<'_> {
 }
 
 impl<'a> WireParse<'a> for OPT<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -80,7 +81,11 @@ impl<'a> WireParse<'a> for OPT<'a> {
 }
 
 impl<'a> WireWrite<'a> for OPT<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         for code in self.opt_codes.iter() {
             out.write_all(&code.code.to_be_bytes())?;
             out.write_all(&(code.data.len() as u16).to_be_bytes())?;
@@ -169,7 +174,8 @@ mod tests {
     use super::*;
 
     fn parse_opt(wire: &[u8]) -> (ResourceRecord<'_>, OPT<'_>) {
-        let rr = ResourceRecord::parse(&mut wire.into()).expect("failed to parse");
+        let rr = ResourceRecord::parse(&mut wire.into(), &mut Default::default())
+            .expect("failed to parse");
         let opt = match &rr.rdata {
             RData::OPT(opt) => opt.clone(),
             _ => unreachable!(),
@@ -184,7 +190,8 @@ mod tests {
 
         let mut data = Vec::new();
         let rr = header.opt_rr().unwrap();
-        rr.write_to(&mut Plain(&mut data)).unwrap();
+        rr.write_to(&mut Plain(&mut data), &Default::default())
+            .unwrap();
         assert_eq!(data.len(), rr.len());
         data
     }
@@ -277,7 +284,9 @@ mod tests {
             rdata: RData::OPT(opt),
         };
         let mut data = Vec::new();
-        opt_rr.write_to(&mut Plain(&mut data)).unwrap();
+        opt_rr
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .unwrap();
         // Root name (1) + TYPE (2) + CLASS/UDP size (2) + TTL (4) + RDLENGTH (2)
         assert_eq!(&[0x01, 0x02, 0x00, 0x00], &data[5..9]);
     }
@@ -290,7 +299,8 @@ mod tests {
             0x00, 0x00, 0x29, 0x10, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00,
         ];
 
-        let rr = ResourceRecord::parse(&mut wire[..].into()).expect("failed to parse");
+        let rr = ResourceRecord::parse(&mut wire[..].into(), &mut Default::default())
+            .expect("failed to parse");
         assert_eq!(0x0100_8000, rr.ttl);
 
         let opt = match rr.rdata {

@@ -1,6 +1,6 @@
 //! Pins the exact wire bytes of names, compressed or not, per record type
 
-use simple_dns::{rdata::*, *};
+use simple_dns::{rdata::*, WritingOptions, *};
 
 const COMPRESSED: &str = concat!(
     "000180000001000c0000000004686f7374076578616d706c6503636f6d0000010001c00c00050001",
@@ -133,7 +133,9 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn compressed_bytes_are_stable() {
-    let bytes = packet().build_bytes_vec_compressed().unwrap();
+    let bytes = packet()
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .unwrap();
     assert_eq!(COMPRESSED, hex(&bytes));
 }
 

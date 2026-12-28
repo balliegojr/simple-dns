@@ -28,7 +28,7 @@ let bytes = packet.build_bytes_vec();
 assert!(bytes.is_ok());
 
 // Same as above, but Names are compressed
-let bytes = packet.build_bytes_vec_compressed();
+let bytes = packet.build_bytes_vec_with(WritingOptions::default().with_compression());
 assert!(bytes.is_ok());
 
 ```
@@ -52,6 +52,18 @@ let buffer = b"\x00\x03\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06\x67\x6f\x6f\
 
 assert_eq!(Ok(3), header_buffer::id(&buffer[..]));
 assert!(!header_buffer::has_flags(&buffer[..], PacketFlag::RESPONSE).unwrap());
+```
+
+## Multicast DNS
+
+mDNS ([RFC 6762](https://tools.ietf.org/html/rfc6762)) differs from DNS in a few places, for instance the cache-flush and unicast-response bits. 
+Enable it with `ParsingOptions` and `WritingOptions`:
+```rust
+use simple_dns::{Packet, ParsingOptions, WritingOptions};
+
+let writing = WritingOptions::default().mdns().with_compression();
+let bytes = Packet::new_query(0).build_bytes_vec_with(writing).unwrap();
+assert!(Packet::parse_with(&bytes, ParsingOptions::default().mdns()).is_ok());
 ```
 
 EDNS is supported by Packet [opt](Packet::opt) and [opt_mut](Packet::opt_mut) functions, when working with ENDS packets, 

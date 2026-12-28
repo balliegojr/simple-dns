@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use resource_record_manager::DomainResourceFilter;
-use simple_dns::{rdata::RData, Packet, TYPE};
+use simple_dns::{rdata::RData, Packet, ParsingOptions, TYPE};
 
 pub mod conversion_utils;
 
@@ -28,6 +28,17 @@ pub mod sync_discovery;
 
 #[allow(unused)]
 const UNICAST_RESPONSE: bool = cfg!(not(test));
+
+/// Parses a received mDNS packet
+#[allow(unused)]
+pub(crate) fn parse_packet(data: &[u8]) -> simple_dns::Result<Packet<'_>> {
+    // The same pointer limit as `Packet::parse`, the data comes from the network
+    let options = ParsingOptions::default()
+        .mdns()
+        .with_budget(data.len().saturating_mul(4));
+
+    Packet::parse_with(data, options)
+}
 
 #[allow(unused)]
 pub(crate) fn build_reply<'b>(
@@ -102,6 +113,27 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn parse_packet_reads_mdns_messages() {
+        let mut packet = Packet::new_query(0);
+        for name in ["_a._tcp.local", "_b._tcp.local"] {
+            packet.questions.push(Question::new(
+                Name::new_unchecked(name),
+                TYPE::PTR.into(),
+                simple_dns::CLASS::IN.into(),
+                true,
+            ));
+        }
+
+        let bytes = packet
+            .build_bytes_vec_with(simple_dns::WritingOptions::default().mdns())
+            .unwrap();
+        let parsed = parse_packet(&bytes).unwrap();
+
+        assert_eq!(2, parsed.questions.len());
+        assert!(parsed.questions.iter().all(|q| q.unicast_response));
+    }
 
     fn get_resources() -> ResourceRecordManager<'static> {
         let mut resources = ResourceRecordManager::new();

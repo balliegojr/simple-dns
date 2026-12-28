@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -41,7 +42,7 @@ impl NSAP {
 }
 
 impl<'a> WireParse<'a> for NSAP {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, _options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
@@ -75,7 +76,11 @@ impl<'a> WireParse<'a> for NSAP {
 }
 
 impl<'a> WireWrite<'a> for NSAP {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        _options: &WritingOptions,
+    ) -> crate::Result<()> {
         out.write_all(&[self.afi.to_be()])?;
         out.write_all(&self.idi.to_be_bytes())?;
         out.write_all(&[self.dfi.to_be()])?;
@@ -116,10 +121,12 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(nsap.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(nsap
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
         assert_eq!(20, data.len());
 
-        let nsap = NSAP::parse(&mut data[..].into());
+        let nsap = NSAP::parse(&mut data[..].into(), &mut Default::default());
         assert!(nsap.is_ok());
         let nsap = nsap.unwrap();
 
@@ -141,7 +148,12 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/NSAP.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut sample_file[..].into())?.rdata {
+        let sample_rdata = match ResourceRecord::parse(
+            &mut sample_file[..].into(),
+            &mut Default::default(),
+        )?
+        .rdata
+        {
             RData::NSAP(rdata) => rdata,
             _ => unreachable!(),
         };

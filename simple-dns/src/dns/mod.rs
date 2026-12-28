@@ -20,6 +20,9 @@ pub mod header_buffer;
 mod wire;
 pub(crate) use wire::{Compressed, Plain, Wire, WireParse, WireWrite, WireWriter};
 
+mod options;
+pub use options::{ParsingOptions, WritingOptions};
+
 mod question;
 pub use question::Question;
 
@@ -35,6 +38,8 @@ use bitflags::bitflags;
 const MAX_LABEL_LENGTH: usize = 63;
 const MAX_SERVICE_NAME_LENGTH: usize = 16;
 const MAX_NAME_LENGTH: usize = 255;
+/// mDNS does not count the terminating zero in the 255 octets, see RFC 6762 appendix C
+const MAX_MDNS_NAME_LENGTH: usize = 256;
 const MAX_CHARACTER_STRING_LENGTH: usize = 255;
 const MAX_NULL_LENGTH: usize = 65535;
 

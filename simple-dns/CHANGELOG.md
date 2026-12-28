@@ -21,10 +21,29 @@
 - `SimpleDnsError::NameDecodeLimitExceeded`
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
   without a copy and without the UTF-8 conversion of `Display`
-- `Packet::parse_with_pointer_budget`, to parse with a tighter limit on followed compression
+- `ParsingOptions` and `WritingOptions`
+- `Packet::parse_with`, to parse a packet as mDNS or with another limit on followed compression
   pointers than `Packet::parse` applies
+- `Packet::write_to_with` and `Packet::build_bytes_vec_with`
+- `Name::new_mdns`, for names one octet longer than DNS allows
+- `DNAME` and `PX` record types
+- `SimpleDnsError::TooManyQuestions`
+
+### Deprecated
+- `Packet::write_compressed_to` and `Packet::build_bytes_vec_compressed`, use the functions that
+  take `WritingOptions`
 
 ### Breaking
+- mDNS behaviour must be enabled with `ParsingOptions::mdns` and `WritingOptions::mdns`. Without it:
+  - the cache-flush and unicast-response bits are not written, and a packet that has them fails to
+    parse with `SimpleDnsError::InvalidClass`
+  - a query with more than one question fails to parse with `SimpleDnsError::TooManyQuestions`
+    (RFC 9619)
+- With mDNS enabled, parsing a name that is not UTF-8 fails with
+  `SimpleDnsError::InvalidUtf8String`, as does `Name::new_mdns`
+- With mDNS enabled, the header Z bit is ignored, names can be one octet longer, and compression
+  also applies to the names in KX, SRV, NSEC, DNAME and PX records
+- `RData` has new variants, `DNAME` and `PX`
 - `OPCODE::Reserved` and `RCODE::Reserved` were replaced by `Unknown(u16)`, which keeps the value.
   These enums can no longer be cast with `as`, use `u16::from` instead
 - `OPT` has a new field, `flags`, which must be given when building one

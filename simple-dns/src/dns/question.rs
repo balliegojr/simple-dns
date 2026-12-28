@@ -1,5 +1,6 @@
 use super::{Name, Wire, WireParse, WireWrite, WireWriter, QCLASS, QTYPE};
 use crate::{bytes_buffer::BytesBuffer, lib::TryFrom};
+use crate::{ParsingOptions, WritingOptions};
 
 /// Question represents a query in the DNS Packet
 #[derive(Debug, Clone)]
@@ -39,25 +40,37 @@ impl<'a> Question<'a> {
 
 impl<'a> WireParse<'a> for Question<'a> {
     // Disable redundant length check.
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self> {
-        let qname = Name::parse(data)?;
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self> {
+        let qname = Name::parse(data, options)?;
 
         let qtype = data.get_u16()?;
         let qclass = data.get_u16()?;
 
+        // Outside of mDNS the top bit is part of the class, which makes the class invalid
+        let unicast_response = options.mdns && qclass & 0x8000 != 0;
+        let qclass = if unicast_response {
+            qclass & 0x7FFF
+        } else {
+            qclass
+        };
+
         Ok(Self {
             qname,
             qtype: QTYPE::try_from(qtype)?,
-            qclass: QCLASS::try_from(qclass & 0x7FFF)?,
-            unicast_response: qclass & 0x8000 == 0x8000,
+            qclass: QCLASS::try_from(qclass)?,
+            unicast_response,
         })
     }
 }
 
 impl<'a> WireWrite<'a> for Question<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.qname.write_to(out)?;
-        let qclass: u16 = match self.unicast_response {
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.qname.write_to(out, options)?;
+        let qclass: u16 = match self.unicast_response && options.mdns {
             true => Into::<u16>::into(self.qclass) | 0x8000,
             false => self.qclass.into(),
         };
@@ -88,7 +101,7 @@ mod tests {
     fn parse_question() {
         let mut bytes = BytesBuffer::new(b"\x00\x00\x04_srv\x04_udp\x05local\x00\x00\x10\x00\x01");
         bytes.advance(2).unwrap();
-        let question = Question::parse(&mut bytes);
+        let question = Question::parse(&mut bytes, &mut Default::default());
 
         assert!(question.is_ok());
         let question = question.unwrap();
@@ -107,7 +120,9 @@ mod tests {
             false,
         );
         let mut bytes = Vec::new();
-        question.write_to(&mut Plain(&mut bytes)).unwrap();
+        question
+            .write_to(&mut Plain(&mut bytes), &Default::default())
+            .unwrap();
 
         assert_eq!(b"\x04_srv\x04_udp\x05local\x00\x00\x10\x00\x01", &bytes[..]);
         assert_eq!(bytes.len(), question.len());
@@ -122,9 +137,13 @@ mod tests {
             CLASS::IN.into(),
             true,
         )
-        .write_to(&mut Plain(&mut bytes))
+        .write_to(&mut Plain(&mut bytes), &WritingOptions::default().mdns())
         .unwrap();
-        let parsed = Question::parse(&mut BytesBuffer::new(&bytes)).unwrap();
+        let parsed = Question::parse(
+            &mut BytesBuffer::new(&bytes),
+            &mut ParsingOptions::default().mdns(),
+        )
+        .unwrap();
 
         assert!(parsed.unicast_response);
     }

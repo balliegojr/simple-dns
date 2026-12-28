@@ -1,3 +1,9 @@
+# Unreleased
+
+### Changed
+- Packets are parsed and written with the mDNS options of `simple-dns`. Names in SRV and NSEC
+  records are now compressed
+
 # 0.7.0 (2026-05-15)
 
 ### Breaking Changes

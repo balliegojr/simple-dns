@@ -2,6 +2,7 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{CharacterString, Wire, WireParse, WireWrite, WireWriter},
 };
+use crate::{ParsingOptions, WritingOptions};
 
 use super::RR;
 
@@ -29,21 +30,25 @@ impl ISDN<'_> {
 }
 
 impl<'a> WireParse<'a> for ISDN<'a> {
-    fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
+    fn parse(data: &mut BytesBuffer<'a>, options: &mut ParsingOptions) -> crate::Result<Self>
     where
         Self: Sized,
     {
-        let address = CharacterString::parse(data)?;
-        let sa = CharacterString::parse(data)?;
+        let address = CharacterString::parse(data, options)?;
+        let sa = CharacterString::parse(data, options)?;
 
         Ok(Self { address, sa })
     }
 }
 
 impl<'a> WireWrite<'a> for ISDN<'a> {
-    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
-        self.address.write_to(out)?;
-        self.sa.write_to(out)
+    fn write_to<W: WireWriter<'a>>(
+        &'a self,
+        out: &mut W,
+        options: &WritingOptions,
+    ) -> crate::Result<()> {
+        self.address.write_to(out, options)?;
+        self.sa.write_to(out, options)
     }
 }
 
@@ -69,9 +74,11 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(isdn.write_to(&mut Plain(&mut data)).is_ok());
+        assert!(isdn
+            .write_to(&mut Plain(&mut data), &Default::default())
+            .is_ok());
 
-        let isdn = ISDN::parse(&mut (&data[..]).into());
+        let isdn = ISDN::parse(&mut (&data[..]).into(), &mut Default::default());
         assert!(isdn.is_ok());
         let isdn = isdn.unwrap();
 
@@ -86,10 +93,13 @@ mod tests {
         use crate::{rdata::RData, ResourceRecord};
         let sample_file = std::fs::read("samples/zonefile/ISDN.sample")?;
 
-        let sample_rdata = match ResourceRecord::parse(&mut (&sample_file[..]).into())?.rdata {
-            RData::ISDN(rdata) => rdata,
-            _ => unreachable!(),
-        };
+        let sample_rdata =
+            match ResourceRecord::parse(&mut (&sample_file[..]).into(), &mut Default::default())?
+                .rdata
+            {
+                RData::ISDN(rdata) => rdata,
+                _ => unreachable!(),
+            };
 
         assert_eq!(sample_rdata.address, "isdn-address".try_into()?);
         assert_eq!(sample_rdata.sa, "subaddress".try_into()?);

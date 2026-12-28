@@ -1,5 +1,5 @@
 use criterion::{Criterion, criterion_group, criterion_main};
-use simple_dns::{CLASS, Name, Packet, Question, TYPE};
+use simple_dns::{CLASS, Name, Packet, Question, TYPE, WritingOptions};
 
 const DOMAINS: [&str; 4] = [
     "domain.local",
@@ -34,7 +34,9 @@ fn packet_questions_compressed() -> Vec<u8> {
         ));
     }
 
-    query.build_bytes_vec_compressed().unwrap()
+    query
+        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .unwrap()
 }
 
 fn packet_parse() {
