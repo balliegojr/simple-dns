@@ -1,8 +1,5 @@
-use super::{Name, WireFormat, QCLASS, QTYPE};
-use crate::{
-    bytes_buffer::BytesBuffer,
-    lib::{Seek, TryFrom, Write},
-};
+use super::{Name, Wire, WireParse, WireWrite, WireWriter, QCLASS, QTYPE};
+use crate::{bytes_buffer::BytesBuffer, lib::TryFrom};
 
 /// Question represents a query in the DNS Packet
 #[derive(Debug, Clone)]
@@ -38,23 +35,9 @@ impl<'a> Question<'a> {
             unicast_response: self.unicast_response,
         }
     }
-
-    fn write_common<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        let qclass: u16 = match self.unicast_response {
-            true => Into::<u16>::into(self.qclass) | 0x8000,
-            false => self.qclass.into(),
-        };
-
-        out.write_all(&Into::<u16>::into(self.qtype).to_be_bytes())?;
-        out.write_all(&qclass.to_be_bytes())?;
-
-        Ok(())
-    }
 }
 
-impl<'a> WireFormat<'a> for Question<'a> {
-    const MINIMUM_LEN: usize = 4;
-
+impl<'a> WireParse<'a> for Question<'a> {
     // Disable redundant length check.
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self> {
         let qname = Name::parse(data)?;
@@ -69,28 +52,34 @@ impl<'a> WireFormat<'a> for Question<'a> {
             unicast_response: qclass & 0x8000 == 0x8000,
         })
     }
+}
+
+impl<'a> WireWrite<'a> for Question<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+        self.qname.write_to(out)?;
+        let qclass: u16 = match self.unicast_response {
+            true => Into::<u16>::into(self.qclass) | 0x8000,
+            false => self.qclass.into(),
+        };
+
+        out.write_all(&Into::<u16>::into(self.qtype).to_be_bytes())?;
+        out.write_all(&qclass.to_be_bytes())?;
+
+        Ok(())
+    }
+}
+
+impl<'a> Wire<'a> for Question<'a> {
+    const MINIMUM_LEN: usize = 4;
 
     fn len(&self) -> usize {
         self.qname.len() + Self::MINIMUM_LEN
-    }
-
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        self.qname.write_to(out)?;
-        self.write_common(out)
-    }
-
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        self.qname.write_compressed_to(out, name_refs)?;
-        self.write_common(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::{lib::Vec, Packet, CLASS, TYPE};
 
     use super::*;
@@ -118,7 +107,7 @@ mod tests {
             false,
         );
         let mut bytes = Vec::new();
-        question.write_to(&mut bytes).unwrap();
+        question.write_to(&mut Plain(&mut bytes)).unwrap();
 
         assert_eq!(b"\x04_srv\x04_udp\x05local\x00\x00\x10\x00\x01", &bytes[..]);
         assert_eq!(bytes.len(), question.len());
@@ -133,7 +122,7 @@ mod tests {
             CLASS::IN.into(),
             true,
         )
-        .write_to(&mut bytes)
+        .write_to(&mut Plain(&mut bytes))
         .unwrap();
         let parsed = Question::parse(&mut BytesBuffer::new(&bytes)).unwrap();
 

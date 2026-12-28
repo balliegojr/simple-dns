@@ -1,10 +1,10 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    lib::{Hash, Hasher, Seek, SeekFrom, Write},
+    lib::{Hash, Hasher},
     QCLASS, QTYPE,
 };
 
-use super::{rdata::RData, Name, WireFormat, CLASS, TYPE};
+use super::{rdata::RData, Name, Wire, WireParse, WireWrite, WireWriter, CLASS, TYPE};
 use core::fmt::Debug;
 
 mod flag {
@@ -81,29 +81,9 @@ impl<'a> ResourceRecord<'a> {
             cache_flush: self.cache_flush,
         }
     }
-
-    fn write_common<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        out.write_all(&u16::from(self.rdata.type_code()).to_be_bytes())?;
-
-        if let RData::OPT(ref opt) = self.rdata {
-            out.write_all(&opt.udp_packet_size.to_be_bytes())?;
-        } else {
-            let class = if self.cache_flush {
-                ((self.class as u16) | flag::CACHE_FLUSH).to_be_bytes()
-            } else {
-                (self.class as u16).to_be_bytes()
-            };
-
-            out.write_all(&class)?;
-        }
-
-        out.write_all(&self.ttl.to_be_bytes())
-    }
 }
 
-impl<'a> WireFormat<'a> for ResourceRecord<'a> {
-    const MINIMUM_LEN: usize = 10;
-
+impl<'a> WireParse<'a> for ResourceRecord<'a> {
     // Disable redundant length check.
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
@@ -137,36 +117,35 @@ impl<'a> WireFormat<'a> for ResourceRecord<'a> {
             })
         }
     }
+}
+
+impl<'a> WireWrite<'a> for ResourceRecord<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
+        self.name.write_to(out)?;
+        out.write_all(&u16::from(self.rdata.type_code()).to_be_bytes())?;
+
+        if let RData::OPT(ref opt) = self.rdata {
+            out.write_all(&opt.udp_packet_size.to_be_bytes())?;
+        } else {
+            let class = if self.cache_flush {
+                ((self.class as u16) | flag::CACHE_FLUSH).to_be_bytes()
+            } else {
+                (self.class as u16).to_be_bytes()
+            };
+
+            out.write_all(&class)?;
+        }
+
+        out.write_all(&self.ttl.to_be_bytes())?;
+        out.write_rdata(&self.rdata)
+    }
+}
+
+impl<'a> Wire<'a> for ResourceRecord<'a> {
+    const MINIMUM_LEN: usize = 10;
 
     fn len(&self) -> usize {
         self.name.len() + self.rdata.len() + Self::MINIMUM_LEN
-    }
-
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        self.name.write_to(out)?;
-        self.write_common(out)?;
-        out.write_all(&(self.rdata.len() as u16).to_be_bytes())?;
-        self.rdata.write_to(out)
-    }
-
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        self.name.write_compressed_to(out, name_refs)?;
-        self.write_common(out)?;
-
-        let len_position = out.stream_position()?;
-        out.write_all(&[0, 0])?;
-
-        self.rdata.write_compressed_to(out, name_refs)?;
-        let end = out.stream_position()?;
-
-        out.seek(SeekFrom::Start(len_position))?;
-        out.write_all(&((end - len_position - 2) as u16).to_be_bytes())?;
-        out.seek(SeekFrom::Start(end))?;
-        Ok(())
     }
 }
 
@@ -187,6 +166,7 @@ impl PartialEq for ResourceRecord<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::{
         dns::rdata::NULL,
         lib::{ToString, Vec},
@@ -226,7 +206,7 @@ mod tests {
         assert_eq!(rr.rdata.len(), 0);
 
         let mut data = Vec::new();
-        rr.write_to(&mut data).expect("failed to write");
+        rr.write_to(&mut Plain(&mut data)).expect("failed to write");
 
         let parsed_rr =
             ResourceRecord::parse(&mut BytesBuffer::new(&data)).expect("failed to parse");
@@ -257,7 +237,7 @@ mod tests {
             cache_flush: false,
         };
 
-        assert!(rr.write_to(&mut out).is_ok());
+        assert!(rr.write_to(&mut Plain(&mut out)).is_ok());
         assert_eq!(
             b"\x04_srv\x04_udp\x05local\x00\x00\x00\x00\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff",
             &out[..]
@@ -278,7 +258,7 @@ mod tests {
             cache_flush: true,
         };
 
-        assert!(rr.write_to(&mut out).is_ok());
+        assert!(rr.write_to(&mut Plain(&mut out)).is_ok());
         assert_eq!(
             b"\x04_srv\x04_udp\x05local\x00\x00\x00\x80\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff",
             &out[..]

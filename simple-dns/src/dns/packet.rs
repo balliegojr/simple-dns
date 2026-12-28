@@ -1,4 +1,5 @@
-use super::{Header, PacketFlag, Question, ResourceRecord, WireFormat, OPCODE};
+use super::{Compressed, Plain, WireWriter};
+use super::{Header, PacketFlag, Question, ResourceRecord, WireParse, WireWrite, OPCODE};
 use crate::{
     bytes_buffer::BytesBuffer,
     lib::{Seek, Vec, Write},
@@ -159,7 +160,7 @@ impl<'a> Packet<'a> {
         })
     }
 
-    fn parse_section<T: WireFormat<'a>>(
+    fn parse_section<T: WireParse<'a>>(
         data: &mut BytesBuffer<'a>,
         items_count: u16,
     ) -> crate::Result<Vec<T>> {
@@ -203,28 +204,7 @@ impl<'a> Packet<'a> {
 
     /// Write the contents of this package in wire format into the provided writer
     pub fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        self.write_header(out)?;
-
-        for e in &self.questions {
-            e.write_to(out)?;
-        }
-        for e in &self.answers {
-            e.write_to(out)?;
-        }
-        for e in &self.name_servers {
-            e.write_to(out)?;
-        }
-
-        if let Some(rr) = self.header.opt_rr() {
-            rr.write_to(out)?;
-        }
-
-        for e in &self.additional_records {
-            e.write_to(out)?;
-        }
-
-        out.flush()?;
-        Ok(())
+        self.write_sections(&mut Plain(out))
     }
 
     /// Write the contents of this package in wire format with enabled compression into the provided writer
@@ -233,28 +213,32 @@ impl<'a> Packet<'a> {
     /// case-insensitive comparison but differ in casing (`Foo.local` and `foo.local`) are written
     /// in full, so the casing of every name is preserved when the packet is parsed again.
     pub fn write_compressed_to<T: Write + Seek>(&self, out: &mut T) -> crate::Result<()> {
+        self.write_sections(&mut Compressed::new(out))
+    }
+
+    fn write_sections<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         self.write_header(out)?;
 
-        let mut name_refs = Default::default();
         for e in &self.questions {
-            e.write_compressed_to(out, &mut name_refs)?;
+            e.write_to(out)?;
         }
         for e in &self.answers {
-            e.write_compressed_to(out, &mut name_refs)?;
+            e.write_to(out)?;
         }
         for e in &self.name_servers {
-            e.write_compressed_to(out, &mut name_refs)?;
+            e.write_to(out)?;
         }
 
+        // The OPT record is built on the fly and its name is the root, nothing to compress
         if let Some(rr) = self.header.opt_rr() {
-            rr.write_to(out)?;
+            rr.write_to(&mut Plain(out))?;
         }
 
         for e in &self.additional_records {
-            e.write_compressed_to(out, &mut name_refs)?;
+            e.write_to(out)?;
         }
-        out.flush()?;
 
+        out.flush()?;
         Ok(())
     }
 

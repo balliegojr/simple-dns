@@ -125,7 +125,7 @@ pub type Result<T> = lib::Result<T, SimpleDnsError>;
 #[cfg(debug_assertions)]
 pub mod testing {
     use super::rdata::RR;
-    use crate::{lib::Vec, WireFormat};
+    use crate::{lib::Vec, WireParse, WireWrite};
 
     #[allow(private_bounds)]
     pub fn type_code<T: RR>() -> u16 {
@@ -133,15 +133,16 @@ pub mod testing {
     }
 
     #[allow(private_bounds)]
-    pub fn parse<'a, T: WireFormat<'a>>(bytes: &'a [u8]) -> T {
+    pub fn parse<'a, T: WireParse<'a>>(bytes: &'a [u8]) -> T {
         let mut data = crate::bytes_buffer::BytesBuffer::new(bytes);
         T::parse(&mut data).expect("Failed to parse")
     }
 
     #[allow(private_bounds)]
-    pub fn get_bytes<'a, T: WireFormat<'a>>(data: T) -> Vec<u8> {
+    pub fn get_bytes<'a, T: WireWrite<'a>>(data: &'a T) -> Vec<u8> {
         let mut bytes = Vec::new();
-        data.write_to(&mut bytes).expect("Failed to write to vec");
+        data.write_to(&mut crate::Plain(&mut bytes))
+            .expect("Failed to write to vec");
         bytes
     }
 }

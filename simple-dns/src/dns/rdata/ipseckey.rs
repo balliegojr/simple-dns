@@ -1,8 +1,7 @@
 use super::RR;
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::WireFormat,
-    lib::Write,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
     lib::{Cow, Ipv4Addr, Ipv6Addr},
     Name,
 };
@@ -49,9 +48,7 @@ impl RR for IPSECKEY<'_> {
     const TYPE_CODE: u16 = 45;
 }
 
-impl<'a> WireFormat<'a> for IPSECKEY<'a> {
-    const MINIMUM_LEN: usize = 5;
-
+impl<'a> WireParse<'a> for IPSECKEY<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -74,8 +71,10 @@ impl<'a> WireFormat<'a> for IPSECKEY<'a> {
             public_key: Cow::Borrowed(public_key),
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for IPSECKEY<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         match &self.gateway {
             Gateway::None => {
                 out.write_all(&[self.precedence, 0, self.algorithm])?;
@@ -90,12 +89,16 @@ impl<'a> WireFormat<'a> for IPSECKEY<'a> {
             }
             Gateway::Domain(name) => {
                 out.write_all(&[self.precedence, 3, self.algorithm])?;
-                name.write_to(out)?
+                name.write_to(&mut out.as_plain())?
             }
         };
         out.write_all(&self.public_key)?;
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for IPSECKEY<'a> {
+    const MINIMUM_LEN: usize = 5;
 
     fn len(&self) -> usize {
         (match &self.gateway {
@@ -123,6 +126,7 @@ impl IPSECKEY<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     #[test]
@@ -135,7 +139,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        ipseckey.write_to(&mut data).unwrap();
+        ipseckey.write_to(&mut Plain(&mut data)).unwrap();
 
         let ipseckey = IPSECKEY::parse(&mut (&data[..]).into()).unwrap();
         assert_eq!(ipseckey.precedence, 10);
@@ -167,5 +171,19 @@ mod tests {
         assert_eq!(*sample_rdata.public_key, *b"\x01\x03\x51\x53\x79\x86\xed\x35\x53\x3b\x60\x64\x47\x8e\xee\xb2\x7b\x5b\xd7\x4d\xae\x14\x9b\x6e\x81\xba\x3a\x05\x21\xaf\x82\xab\x78\x01");
 
         Ok(())
+    }
+
+    #[test]
+    fn ipseckey_gateway_is_not_compressed() {
+        use crate::dns::wire::test_utils::assert_name_is_not_compressed;
+
+        let name = Name::new_unchecked("host.example.com");
+        let rdata = IPSECKEY {
+            precedence: 10,
+            algorithm: 2,
+            gateway: Gateway::Domain(name.clone()),
+            public_key: crate::lib::Cow::Borrowed(b"key"),
+        };
+        assert_name_is_not_compressed(&rdata, &name);
     }
 }

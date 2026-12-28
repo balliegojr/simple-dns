@@ -1,6 +1,5 @@
 use crate::lib::Cow;
-use crate::lib::Write;
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat};
+use crate::{bytes_buffer::BytesBuffer, dns::Wire, WireParse, WireWrite, WireWriter};
 
 use super::RR;
 
@@ -30,9 +29,7 @@ impl WKS<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for WKS<'a> {
-    const MINIMUM_LEN: usize = 5;
-
+impl<'a> WireParse<'a> for WKS<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -47,14 +44,20 @@ impl<'a> WireFormat<'a> for WKS<'a> {
             bit_map,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for WKS<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.address.to_be_bytes())?;
         out.write_all(&[self.protocol])?;
         out.write_all(&self.bit_map)?;
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for WKS<'a> {
+    const MINIMUM_LEN: usize = 5;
 
     fn len(&self) -> usize {
         self.bit_map.len() + Self::MINIMUM_LEN
@@ -67,7 +70,7 @@ mod tests {
     #[test]
     #[cfg(feature = "std")]
     fn parse_sample() -> Result<(), Box<dyn crate::lib::Error>> {
-        use crate::dns::WireFormat;
+        use crate::dns::WireParse;
         use crate::lib::*;
         use crate::{rdata::RData, ResourceRecord};
 

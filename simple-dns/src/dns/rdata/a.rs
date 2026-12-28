@@ -1,7 +1,7 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::WireFormat,
-    lib::{Ipv4Addr, Write},
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    lib::Ipv4Addr,
 };
 
 use super::RR;
@@ -17,19 +17,23 @@ impl RR for A {
     const TYPE_CODE: u16 = 1;
 }
 
-impl<'a> WireFormat<'a> for A {
-    const MINIMUM_LEN: usize = 4;
-
+impl<'a> WireParse<'a> for A {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
     {
         data.get_u32().map(|address| Self { address })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for A {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.address.to_be_bytes())
     }
+}
+
+impl<'a> Wire<'a> for A {
+    const MINIMUM_LEN: usize = 4;
 }
 
 impl A {
@@ -55,6 +59,7 @@ impl From<A> for Ipv4Addr {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     use super::*;
@@ -66,7 +71,7 @@ mod tests {
         };
 
         let mut bytes = Vec::new();
-        assert!(a.write_to(&mut bytes).is_ok());
+        assert!(a.write_to(&mut Plain(&mut bytes)).is_ok());
 
         let a = A::parse(&mut BytesBuffer::new(&bytes));
         assert!(a.is_ok());

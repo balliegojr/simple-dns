@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{Name, WireFormat},
-    lib::{Seek, Write},
+    dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -29,9 +28,7 @@ impl AFSDB<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for AFSDB<'a> {
-    const MINIMUM_LEN: usize = 2;
-
+impl<'a> WireParse<'a> for AFSDB<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -41,20 +38,17 @@ impl<'a> WireFormat<'a> for AFSDB<'a> {
 
         Ok(Self { subtype, hostname })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for AFSDB<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.subtype.to_be_bytes())?;
         self.hostname.write_to(out)
     }
+}
 
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        out.write_all(&self.subtype.to_be_bytes())?;
-        self.hostname.write_compressed_to(out, name_refs)
-    }
+impl<'a> Wire<'a> for AFSDB<'a> {
+    const MINIMUM_LEN: usize = 2;
 
     fn len(&self) -> usize {
         self.hostname.len() + Self::MINIMUM_LEN
@@ -63,6 +57,7 @@ impl<'a> WireFormat<'a> for AFSDB<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::{ToString, Vec};
 
     use super::*;
@@ -75,7 +70,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(afsdb.write_to(&mut data).is_ok());
+        assert!(afsdb.write_to(&mut Plain(&mut data)).is_ok());
 
         let afsdb = AFSDB::parse(&mut BytesBuffer::new(&data));
         assert!(afsdb.is_ok());

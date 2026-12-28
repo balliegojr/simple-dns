@@ -1,4 +1,8 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Cow, lib::Write};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    lib::Cow,
+};
 
 use super::RR;
 
@@ -19,9 +23,7 @@ impl RR for DS<'_> {
     const TYPE_CODE: u16 = 43;
 }
 
-impl<'a> WireFormat<'a> for DS<'a> {
-    const MINIMUM_LEN: usize = 4;
-
+impl<'a> WireParse<'a> for DS<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -38,14 +40,20 @@ impl<'a> WireFormat<'a> for DS<'a> {
             digest,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for DS<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.key_tag.to_be_bytes())?;
         out.write_all(&[self.algorithm, self.digest_type])?;
         out.write_all(&self.digest)?;
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for DS<'a> {
+    const MINIMUM_LEN: usize = 4;
 
     fn len(&self) -> usize {
         self.digest.len() + Self::MINIMUM_LEN
@@ -67,6 +75,7 @@ impl DS<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::{vec, Vec};
 
     #[test]
@@ -82,7 +91,7 @@ mod tests {
             digest: Cow::Owned(digest),
         };
         let mut writer = Vec::new();
-        rdata.write_to(&mut writer).unwrap();
+        rdata.write_to(&mut Plain(&mut writer)).unwrap();
         let rdata = DS::parse(&mut (&writer[..]).into()).unwrap();
         assert_eq!(rdata.key_tag, key_tag);
         assert_eq!(rdata.algorithm, algorithm);

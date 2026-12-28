@@ -69,6 +69,31 @@ pub fn parse_edns(data: &[u8]) -> Edns {
     }
 }
 
+/// Returns true if bind9 is able to parse the message
+pub fn accepts_message(data: &[u8]) -> bool {
+    let mut source_bytes = Vec::from(data);
+
+    unsafe {
+        let mut mctx: *mut isc_mem_t = ptr::null_mut();
+        isc__mem_create(c"bind9-tests".as_ptr(), &mut mctx);
+
+        let mut msg: *mut dns_message_t = ptr::null_mut();
+        dns_message_create(
+            mctx,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dns_message_intent_DNS_MESSAGE_INTENTPARSE,
+            &mut msg,
+        );
+
+        let mut source_buffer = buffer_init_and_set(&mut source_bytes);
+        let result = dns_message_parse(msg, &mut source_buffer, 0);
+        dns_message_detach(&mut msg);
+
+        result == 0
+    }
+}
+
 /// Renders a reply with bind9, holding only an OPT record with the given information
 pub fn render_edns(edns: &Edns) -> Vec<u8> {
     let mut wire_bytes = [0u8; 1024];

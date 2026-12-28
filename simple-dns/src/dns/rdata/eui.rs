@@ -1,4 +1,7 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Write};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+};
 
 use super::RR;
 
@@ -24,9 +27,7 @@ impl RR for EUI64 {
     const TYPE_CODE: u16 = 109;
 }
 
-impl WireFormat<'_> for EUI48 {
-    const MINIMUM_LEN: usize = 6;
-
+impl WireParse<'_> for EUI48 {
     fn parse(data: &mut BytesBuffer) -> crate::Result<Self>
     where
         Self: Sized,
@@ -34,15 +35,19 @@ impl WireFormat<'_> for EUI48 {
         let address = data.get_array()?;
         Ok(Self { address })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for EUI48 {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.address)
     }
 }
 
-impl WireFormat<'_> for EUI64 {
-    const MINIMUM_LEN: usize = 8;
+impl Wire<'_> for EUI48 {
+    const MINIMUM_LEN: usize = 6;
+}
 
+impl WireParse<'_> for EUI64 {
     fn parse(data: &mut BytesBuffer) -> crate::Result<Self>
     where
         Self: Sized,
@@ -50,10 +55,16 @@ impl WireFormat<'_> for EUI64 {
         let address = data.get_array()?;
         Ok(Self { address })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for EUI64 {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.address)
     }
+}
+
+impl Wire<'_> for EUI64 {
+    const MINIMUM_LEN: usize = 8;
 }
 
 impl EUI48 {
@@ -84,6 +95,7 @@ impl From<EUI64> for [u8; 8] {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::Vec;
     #[cfg(feature = "std")]
     use crate::{rdata::RData, ResourceRecord};
@@ -95,7 +107,7 @@ mod tests {
         let mac = [0, 0, 0, 0, 0, 0];
         let rdata = EUI48 { address: mac };
         let mut writer = Vec::new();
-        rdata.write_to(&mut writer).unwrap();
+        rdata.write_to(&mut Plain(&mut writer)).unwrap();
         let rdata = EUI48::parse(&mut BytesBuffer::new(&writer)).unwrap();
         assert_eq!(rdata.address, mac);
     }
@@ -105,7 +117,7 @@ mod tests {
         let mac = [0, 0, 0, 0, 0, 0, 0, 0];
         let rdata = EUI64 { address: mac };
         let mut writer = Vec::new();
-        rdata.write_to(&mut writer).unwrap();
+        rdata.write_to(&mut Plain(&mut writer)).unwrap();
         let rdata = EUI64::parse(&mut (&writer[..]).into()).unwrap();
         assert_eq!(rdata.address, mac);
     }

@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{Name, WireFormat},
-    lib::{Seek, Write},
+    dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -30,8 +29,7 @@ impl MINFO<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for MINFO<'a> {
-    const MINIMUM_LEN: usize = 0;
+impl<'a> WireParse<'a> for MINFO<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -41,20 +39,17 @@ impl<'a> WireFormat<'a> for MINFO<'a> {
 
         Ok(Self { rmailbox, emailbox })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for MINFO<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         self.rmailbox.write_to(out)?;
         self.emailbox.write_to(out)
     }
+}
 
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        self.rmailbox.write_compressed_to(out, name_refs)?;
-        self.emailbox.write_compressed_to(out, name_refs)
-    }
+impl<'a> Wire<'a> for MINFO<'a> {
+    const MINIMUM_LEN: usize = 0;
 
     fn len(&self) -> usize {
         self.rmailbox.len() + self.emailbox.len()
@@ -64,6 +59,7 @@ impl<'a> WireFormat<'a> for MINFO<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::{ToString, Vec};
 
     #[test]
@@ -74,7 +70,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(minfo.write_to(&mut data).is_ok());
+        assert!(minfo.write_to(&mut Plain(&mut data)).is_ok());
 
         let minfo = MINFO::parse(&mut (&data[..]).into());
         assert!(minfo.is_ok());

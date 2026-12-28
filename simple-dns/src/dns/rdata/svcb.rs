@@ -1,5 +1,9 @@
 use crate::lib::{BTreeMap, BTreeSet, Cow, Vec};
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Write, CharacterString, Name};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    CharacterString, Name,
+};
 
 use super::RR;
 
@@ -126,9 +130,7 @@ impl<'a> SVCB<'a> {
     }
 }
 
-impl<'a> WireFormat<'a> for SVCB<'a> {
-    const MINIMUM_LEN: usize = 2;
-
+impl<'a> WireParse<'a> for SVCB<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -158,18 +160,22 @@ impl<'a> WireFormat<'a> for SVCB<'a> {
             params,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for SVCB<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.priority.to_be_bytes())?;
-        self.target.write_to(out)?;
+        // RFC9460 §2.2 specifically mentions the TargetName is *uncompressed*.
+        self.target.write_to(&mut out.as_plain())?;
         for param in self.params.values() {
             param.write_to(out)?;
         }
         Ok(())
     }
+}
 
-    // NOT implementing `write_compressed_to`,
-    // RFC9460 §2.2 specifically mentioned the TargetName is *uncompressed*.
+impl<'a> Wire<'a> for SVCB<'a> {
+    const MINIMUM_LEN: usize = 2;
 
     fn len(&self) -> usize {
         self.target.len() + self.params.values().map(|p| p.len()).sum::<usize>() + Self::MINIMUM_LEN
@@ -245,9 +251,7 @@ impl SVCParam<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for SVCParam<'a> {
-    const MINIMUM_LEN: usize = 4;
-
+impl<'a> WireParse<'a> for SVCParam<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -302,8 +306,10 @@ impl<'a> WireFormat<'a> for SVCParam<'a> {
             }
         }
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for SVCParam<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.key_code().to_be_bytes())?;
         out.write_all(&(self.len() as u16 - 4).to_be_bytes())?;
 
@@ -344,6 +350,10 @@ impl<'a> WireFormat<'a> for SVCParam<'a> {
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for SVCParam<'a> {
+    const MINIMUM_LEN: usize = 4;
 
     fn len(&self) -> usize {
         // key + param len + param value len
@@ -365,6 +375,7 @@ impl<'a> WireFormat<'a> for SVCParam<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
 
     #[test]
     #[cfg(feature = "std")]
@@ -471,11 +482,23 @@ mod tests {
 
         for (name, expected_bytes, svcb) in tests {
             let mut data = Vec::new();
-            svcb.write_to(&mut data).unwrap();
+            svcb.write_to(&mut Plain(&mut data)).unwrap();
             assert_eq!(expected_bytes, &data, "Test {name}");
 
             let svcb2 = SVCB::parse(&mut data[..].into()).unwrap();
             assert_eq!(svcb, &svcb2, "Test {name}");
         }
+    }
+
+    #[test]
+    fn svcb_and_https_target_is_not_compressed() {
+        use crate::dns::wire::test_utils::assert_name_is_not_compressed;
+
+        let name = Name::new_unchecked("host.example.com");
+        let rdata = SVCB::new(1, name.clone()).with_param(SVCParam::Port(443));
+        assert_name_is_not_compressed(&rdata, &name);
+
+        let https = crate::rdata::HTTPS::from(rdata.clone());
+        assert_name_is_not_compressed(&https, &name);
     }
 }

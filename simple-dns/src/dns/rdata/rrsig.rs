@@ -1,8 +1,7 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{Name, WireFormat},
+    dns::{Name, Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
-    lib::Write,
 };
 
 use super::RR;
@@ -34,9 +33,7 @@ impl RR for RRSIG<'_> {
     const TYPE_CODE: u16 = 46;
 }
 
-impl<'a> WireFormat<'a> for RRSIG<'a> {
-    const MINIMUM_LEN: usize = 18;
-
+impl<'a> WireParse<'a> for RRSIG<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -64,8 +61,10 @@ impl<'a> WireFormat<'a> for RRSIG<'a> {
             signature,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for RRSIG<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.type_covered.to_be_bytes())?;
         out.write_all(&[self.algorithm])?;
         out.write_all(&[self.labels])?;
@@ -73,11 +72,15 @@ impl<'a> WireFormat<'a> for RRSIG<'a> {
         out.write_all(&self.signature_expiration.to_be_bytes())?;
         out.write_all(&self.signature_inception.to_be_bytes())?;
         out.write_all(&self.key_tag.to_be_bytes())?;
-        self.signer_name.write_to(out)?;
+        self.signer_name.write_to(&mut out.as_plain())?;
         out.write_all(&self.signature)?;
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for RRSIG<'a> {
+    const MINIMUM_LEN: usize = 18;
 
     fn len(&self) -> usize {
         self.signer_name.len() + self.signature.len() + Self::MINIMUM_LEN
@@ -104,6 +107,7 @@ impl RRSIG<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::{lib::Vec, rdata::A};
 
     #[test]
@@ -121,7 +125,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        rrsig.write_to(&mut data).unwrap();
+        rrsig.write_to(&mut Plain(&mut data)).unwrap();
         let rrsig2 = RRSIG::parse(&mut data[..].into()).unwrap();
         assert_eq!(rrsig, rrsig2);
     }
@@ -148,5 +152,24 @@ mod tests {
         assert_eq!(*sample_rdata.signature, *b"\xa0\x90\x75\x5b\xa5\x8d\x1a\xff\xa5\x76\xf4\x37\x58\x31\xb4\x31\x09\x20\xe4\x81\x21\x8d\x18\xa9\xf1\x64\xeb\x3d\x81\xaf\xd3\xb8\x75\xd3\xc7\x54\x28\x63\x1e\x0c\xf2\xa2\x8d\x50\x87\x5f\x70\xc3\x29\xd7\xdb\xfa\xfe\xa8\x07\xdc\x1f\xba\x1d\xc3\x4c\x95\xd4\x01\xf2\x3f\x33\x4c\xe6\x3b\xfc\xf3\xf1\xb5\xb4\x47\x39\xe5\xf0\xed\xed\x18\xd6\xb3\x3f\x04\x0a\x91\x13\x76\xd1\x73\xd7\x57\xa9\xf0\xc1\xfa\x17\x98\x94\x1b\xb0\xb3\x6b\x2d\xf9\x06\x27\x90\xfa\x7f\x01\x66\xf2\x73\x7e\xea\x90\x73\x78\x34\x1f\xb1\x2d\xc0\xa7\x7a");
 
         Ok(())
+    }
+
+    #[test]
+    fn rrsig_signer_name_is_not_compressed() {
+        use crate::dns::wire::test_utils::assert_name_is_not_compressed;
+
+        let name = Name::new_unchecked("host.example.com");
+        let rdata = RRSIG {
+            type_covered: 1,
+            algorithm: 8,
+            labels: 3,
+            original_ttl: 3600,
+            signature_expiration: 2,
+            signature_inception: 1,
+            key_tag: 2143,
+            signer_name: name.clone(),
+            signature: crate::lib::Cow::Borrowed(b"signature"),
+        };
+        assert_name_is_not_compressed(&rdata, &name);
     }
 }

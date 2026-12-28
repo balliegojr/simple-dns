@@ -1,4 +1,8 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Cow, lib::Write};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    lib::Cow,
+};
 
 use super::RR;
 
@@ -19,9 +23,7 @@ impl RR for CERT<'_> {
     const TYPE_CODE: u16 = 37;
 }
 
-impl<'a> WireFormat<'a> for CERT<'a> {
-    const MINIMUM_LEN: usize = 5;
-
+impl<'a> WireParse<'a> for CERT<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -38,8 +40,10 @@ impl<'a> WireFormat<'a> for CERT<'a> {
             certificate: Cow::Borrowed(certificate),
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for CERT<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.type_code.to_be_bytes())?;
         out.write_all(&self.key_tag.to_be_bytes())?;
         out.write_all(&[self.algorithm])?;
@@ -47,6 +51,10 @@ impl<'a> WireFormat<'a> for CERT<'a> {
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for CERT<'a> {
+    const MINIMUM_LEN: usize = 5;
 
     fn len(&self) -> usize {
         self.certificate.len() + Self::MINIMUM_LEN
@@ -67,6 +75,7 @@ impl CERT<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::{vec, Vec};
 
     use super::*;
@@ -84,7 +93,7 @@ mod tests {
             certificate: Cow::Owned(certificate),
         };
         let mut writer = Vec::new();
-        rdata.write_to(&mut writer).unwrap();
+        rdata.write_to(&mut Plain(&mut writer)).unwrap();
         let rdata = CERT::parse(&mut (&writer[..]).into()).unwrap();
         assert_eq!(rdata.type_code, type_code);
         assert_eq!(rdata.key_tag, key_tag);

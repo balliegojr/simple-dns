@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{Name, WireFormat},
-    lib::{Seek, Write},
+    dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -31,8 +30,7 @@ impl RouteThrough<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for RouteThrough<'a> {
-    const MINIMUM_LEN: usize = 2;
+impl<'a> WireParse<'a> for RouteThrough<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -45,20 +43,17 @@ impl<'a> WireFormat<'a> for RouteThrough<'a> {
             intermediate_host,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for RouteThrough<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.preference.to_be_bytes())?;
         self.intermediate_host.write_to(out)
     }
+}
 
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        out.write_all(&self.preference.to_be_bytes())?;
-        self.intermediate_host.write_compressed_to(out, name_refs)
-    }
+impl<'a> Wire<'a> for RouteThrough<'a> {
+    const MINIMUM_LEN: usize = 2;
 
     fn len(&self) -> usize {
         self.intermediate_host.len() + Self::MINIMUM_LEN
@@ -67,6 +62,7 @@ impl<'a> WireFormat<'a> for RouteThrough<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
 
     use super::*;
     use crate::lib::{ToString, Vec};
@@ -79,7 +75,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(rt.write_to(&mut data).is_ok());
+        assert!(rt.write_to(&mut Plain(&mut data)).is_ok());
 
         let rt = RouteThrough::parse(&mut data[..].into());
         assert!(rt.is_ok());

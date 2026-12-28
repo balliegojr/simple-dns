@@ -1,4 +1,8 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Cow, lib::Write};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    lib::Cow,
+};
 
 use super::RR;
 
@@ -17,9 +21,7 @@ impl RR for DHCID<'_> {
     const TYPE_CODE: u16 = 49;
 }
 
-impl<'a> WireFormat<'a> for DHCID<'a> {
-    const MINIMUM_LEN: usize = 3;
-
+impl<'a> WireParse<'a> for DHCID<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -34,14 +36,20 @@ impl<'a> WireFormat<'a> for DHCID<'a> {
             digest,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for DHCID<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.identifier.to_be_bytes())?;
         out.write_all(&[self.digest_type])?;
         out.write_all(&self.digest)?;
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for DHCID<'a> {
+    const MINIMUM_LEN: usize = 3;
 
     fn len(&self) -> usize {
         self.digest.len() + Self::MINIMUM_LEN
@@ -61,6 +69,7 @@ impl DHCID<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     use super::*;
@@ -74,7 +83,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        ds.write_to(&mut data).unwrap();
+        ds.write_to(&mut Plain(&mut data)).unwrap();
 
         let ds = DHCID::parse(&mut (&data[..]).into()).unwrap();
         assert_eq!(ds.identifier, 0);

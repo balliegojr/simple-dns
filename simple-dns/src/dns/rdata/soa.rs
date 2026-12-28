@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{Name, WireFormat},
-    lib::{Seek, Write},
+    dns::{Name, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -43,21 +42,9 @@ impl SOA<'_> {
             minimum: self.minimum,
         }
     }
-
-    fn write_common<T: Write>(&self, out: &mut T) -> crate::Result<()> {
-        out.write_all(&self.serial.to_be_bytes())?;
-        out.write_all(&self.refresh.to_be_bytes())?;
-        out.write_all(&self.retry.to_be_bytes())?;
-        out.write_all(&self.expire.to_be_bytes())?;
-        out.write_all(&self.minimum.to_be_bytes())?;
-
-        Ok(())
-    }
 }
 
-impl<'a> WireFormat<'a> for SOA<'a> {
-    const MINIMUM_LEN: usize = 20;
-
+impl<'a> WireParse<'a> for SOA<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -81,22 +68,24 @@ impl<'a> WireFormat<'a> for SOA<'a> {
             minimum,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for SOA<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         self.mname.write_to(out)?;
         self.rname.write_to(out)?;
-        self.write_common(out)
-    }
+        out.write_all(&self.serial.to_be_bytes())?;
+        out.write_all(&self.refresh.to_be_bytes())?;
+        out.write_all(&self.retry.to_be_bytes())?;
+        out.write_all(&self.expire.to_be_bytes())?;
+        out.write_all(&self.minimum.to_be_bytes())?;
 
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        self.mname.write_compressed_to(out, name_refs)?;
-        self.rname.write_compressed_to(out, name_refs)?;
-        self.write_common(out)
+        Ok(())
     }
+}
+
+impl<'a> Wire<'a> for SOA<'a> {
+    const MINIMUM_LEN: usize = 20;
 
     fn len(&self) -> usize {
         self.mname.len() + self.rname.len() + Self::MINIMUM_LEN
@@ -105,6 +94,7 @@ impl<'a> WireFormat<'a> for SOA<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     use super::*;
@@ -121,7 +111,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(soa.write_to(&mut data).is_ok());
+        assert!(soa.write_to(&mut Plain(&mut data)).is_ok());
 
         let soa = SOA::parse(&mut data[..].into());
         assert!(soa.is_ok());

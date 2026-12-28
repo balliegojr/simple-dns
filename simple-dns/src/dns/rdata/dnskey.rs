@@ -1,4 +1,8 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Cow, lib::Write};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    lib::Cow,
+};
 
 use super::RR;
 
@@ -19,9 +23,7 @@ impl RR for DNSKEY<'_> {
     const TYPE_CODE: u16 = 48;
 }
 
-impl<'a> WireFormat<'a> for DNSKEY<'a> {
-    const MINIMUM_LEN: usize = 4;
-
+impl<'a> WireParse<'a> for DNSKEY<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -38,8 +40,10 @@ impl<'a> WireFormat<'a> for DNSKEY<'a> {
             public_key,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for DNSKEY<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.flags.to_be_bytes())?;
         out.write_all(&[self.protocol])?;
         out.write_all(&[self.algorithm])?;
@@ -47,6 +51,10 @@ impl<'a> WireFormat<'a> for DNSKEY<'a> {
 
         Ok(())
     }
+}
+
+impl<'a> Wire<'a> for DNSKEY<'a> {
+    const MINIMUM_LEN: usize = 4;
 
     fn len(&self) -> usize {
         self.public_key.len() + Self::MINIMUM_LEN
@@ -68,6 +76,7 @@ impl DNSKEY<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::{vec, Vec};
 
     #[test]
@@ -83,7 +92,7 @@ mod tests {
             public_key: Cow::Owned(public_key),
         };
         let mut writer = Vec::new();
-        rdata.write_to(&mut writer).unwrap();
+        rdata.write_to(&mut Plain(&mut writer)).unwrap();
         let rdata = DNSKEY::parse(&mut (&writer[..]).into()).unwrap();
         assert_eq!(rdata.flags, flags);
         assert_eq!(rdata.protocol, protocol);

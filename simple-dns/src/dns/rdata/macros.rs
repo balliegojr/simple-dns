@@ -21,26 +21,23 @@ macro_rules! rr_wrapper {
             }
         }
 
-        impl<'a> WireFormat<'a> for $t<'a> {
-            const MINIMUM_LEN: usize = 0;
+        impl<'a> WireParse<'a> for $t<'a> {
             fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
             where
                 Self: Sized,
             {
                 $w::parse(data).map(|n| $t(n))
             }
+        }
 
-            fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+        impl<'a> WireWrite<'a> for $t<'a> {
+            fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
                 self.0.write_to(out)
             }
+        }
 
-            fn write_compressed_to<T: Write + Seek>(
-                &'a self,
-                out: &mut T,
-                name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-            ) -> crate::Result<()> {
-                self.0.write_compressed_to(out, name_refs)
-            }
+        impl<'a> Wire<'a> for $t<'a> {
+            const MINIMUM_LEN: usize = 0;
 
             fn len(&self) -> usize {
                 self.0.len()
@@ -77,9 +74,7 @@ macro_rules! rdata_enum {
             Empty(TYPE)
         }
 
-        impl<'a> WireFormat<'a> for RData<'a> {
-            const MINIMUM_LEN: usize = 10;
-
+        impl<'a> WireParse<'a> for RData<'a> {
             fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
             where
                 Self: Sized,
@@ -108,11 +103,10 @@ macro_rules! rdata_enum {
 
                 Ok(rdata)
             }
+        }
 
-            fn write_to<T: Write>(
-                &self,
-                out: &mut T,
-            ) -> crate::Result<()> {
+        impl<'a> WireWrite<'a> for RData<'a> {
+            fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
                 match &self {
                     $(
                         RData::$i(data) => data.write_to(out),
@@ -122,21 +116,10 @@ macro_rules! rdata_enum {
                     RData::Empty(_) => { Ok(()) },
                 }
             }
+        }
 
-            fn write_compressed_to<T: Write + Seek>(
-                &'a self,
-                out: &mut T,
-                name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-            ) -> crate::Result<()> {
-                match &self {
-                    $(
-                        RData::$i(data) => data.write_compressed_to(out, name_refs),
-                    )+
-
-                    RData::NULL(_, data) => data.write_compressed_to(out, name_refs),
-                    RData::Empty(_) => { Ok(()) },
-                }
-            }
+        impl<'a> Wire<'a> for RData<'a> {
+            const MINIMUM_LEN: usize = 10;
 
             fn len(&self) -> usize {
                 match &self {

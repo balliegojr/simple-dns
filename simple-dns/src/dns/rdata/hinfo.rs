@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{CharacterString, WireFormat},
-    lib::{Seek, Write},
+    dns::{CharacterString, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -31,9 +30,7 @@ impl HINFO<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for HINFO<'a> {
-    const MINIMUM_LEN: usize = 0;
-
+impl<'a> WireParse<'a> for HINFO<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -43,20 +40,17 @@ impl<'a> WireFormat<'a> for HINFO<'a> {
 
         Ok(Self { cpu, os })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for HINFO<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         self.cpu.write_to(out)?;
         self.os.write_to(out)
     }
+}
 
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        self.cpu.write_compressed_to(out, name_refs)?;
-        self.os.write_compressed_to(out, name_refs)
-    }
+impl<'a> Wire<'a> for HINFO<'a> {
+    const MINIMUM_LEN: usize = 0;
 
     fn len(&self) -> usize {
         self.cpu.len() + self.os.len()
@@ -66,6 +60,7 @@ impl<'a> WireFormat<'a> for HINFO<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::{ToString, Vec};
 
     #[test]
@@ -76,7 +71,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(hinfo.write_to(&mut data).is_ok());
+        assert!(hinfo.write_to(&mut Plain(&mut data)).is_ok());
 
         let hinfo = HINFO::parse(&mut (&data[..]).into());
         assert!(hinfo.is_ok());

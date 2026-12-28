@@ -1,7 +1,6 @@
 use crate::{
     bytes_buffer::BytesBuffer,
-    dns::{CharacterString, WireFormat},
-    lib::{Seek, Write},
+    dns::{CharacterString, Wire, WireParse, WireWrite, WireWriter},
 };
 
 use super::RR;
@@ -29,8 +28,7 @@ impl ISDN<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for ISDN<'a> {
-    const MINIMUM_LEN: usize = 0;
+impl<'a> WireParse<'a> for ISDN<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -40,20 +38,17 @@ impl<'a> WireFormat<'a> for ISDN<'a> {
 
         Ok(Self { address, sa })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for ISDN<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         self.address.write_to(out)?;
         self.sa.write_to(out)
     }
+}
 
-    fn write_compressed_to<T: Write + Seek>(
-        &'a self,
-        out: &mut T,
-        name_refs: &mut crate::lib::BTreeMap<crate::dns::label::ExactLabels<'a, '_>, u16>,
-    ) -> crate::Result<()> {
-        self.address.write_compressed_to(out, name_refs)?;
-        self.sa.write_compressed_to(out, name_refs)
-    }
+impl<'a> Wire<'a> for ISDN<'a> {
+    const MINIMUM_LEN: usize = 0;
 
     fn len(&self) -> usize {
         self.address.len() + self.sa.len()
@@ -63,6 +58,7 @@ impl<'a> WireFormat<'a> for ISDN<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::{ToString, Vec};
 
     #[test]
@@ -73,7 +69,7 @@ mod tests {
         };
 
         let mut data = Vec::new();
-        assert!(isdn.write_to(&mut data).is_ok());
+        assert!(isdn.write_to(&mut Plain(&mut data)).is_ok());
 
         let isdn = ISDN::parse(&mut (&data[..]).into());
         assert!(isdn.is_ok());

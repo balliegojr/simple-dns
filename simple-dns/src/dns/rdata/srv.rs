@@ -1,4 +1,8 @@
-use crate::{bytes_buffer::BytesBuffer, dns::WireFormat, lib::Write, Name};
+use crate::{
+    bytes_buffer::BytesBuffer,
+    dns::{Wire, WireParse, WireWrite, WireWriter},
+    Name,
+};
 
 use super::RR;
 
@@ -35,9 +39,7 @@ impl SRV<'_> {
     }
 }
 
-impl<'a> WireFormat<'a> for SRV<'a> {
-    const MINIMUM_LEN: usize = 6;
-
+impl<'a> WireParse<'a> for SRV<'a> {
     fn parse(data: &mut BytesBuffer<'a>) -> crate::Result<Self>
     where
         Self: Sized,
@@ -54,14 +56,20 @@ impl<'a> WireFormat<'a> for SRV<'a> {
             target,
         })
     }
+}
 
-    fn write_to<T: Write>(&self, out: &mut T) -> crate::Result<()> {
+impl<'a> WireWrite<'a> for SRV<'a> {
+    fn write_to<W: WireWriter<'a>>(&'a self, out: &mut W) -> crate::Result<()> {
         out.write_all(&self.priority.to_be_bytes())?;
         out.write_all(&self.weight.to_be_bytes())?;
         out.write_all(&self.port.to_be_bytes())?;
 
-        self.target.write_to(out)
+        self.target.write_to(&mut out.as_plain())
     }
+}
+
+impl<'a> Wire<'a> for SRV<'a> {
+    const MINIMUM_LEN: usize = 6;
 
     fn len(&self) -> usize {
         self.target.len() + Self::MINIMUM_LEN
@@ -71,6 +79,7 @@ impl<'a> WireFormat<'a> for SRV<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::Plain;
     use crate::lib::Vec;
 
     #[test]
@@ -83,7 +92,7 @@ mod tests {
         };
 
         let mut bytes = Vec::new();
-        assert!(srv.write_to(&mut bytes).is_ok());
+        assert!(srv.write_to(&mut Plain(&mut bytes)).is_ok());
 
         let srv = SRV::parse(&mut bytes[..].into());
         assert!(srv.is_ok());
@@ -93,27 +102,6 @@ mod tests {
         assert_eq!(2, srv.weight);
         assert_eq!(3, srv.port);
         assert_eq!(bytes.len(), srv.len());
-    }
-
-    #[test]
-    fn srv_should_not_be_compressed() {
-        use crate::lib::Cursor;
-
-        let srv = SRV {
-            priority: 1,
-            weight: 2,
-            port: 3,
-            target: Name::new("_srv._tcp.example.com").unwrap(),
-        };
-
-        let mut plain = Vec::new();
-        let mut compressed = Cursor::new(Vec::new());
-        let mut names = Default::default();
-
-        assert!(srv.write_to(&mut plain).is_ok());
-        assert!(srv.write_compressed_to(&mut compressed, &mut names).is_ok());
-
-        assert_eq!(plain, compressed.into_inner());
     }
 
     #[test]
@@ -133,5 +121,19 @@ mod tests {
         assert_eq!(sample_rdata.target, "old-slow-box.sample".try_into()?);
 
         Ok(())
+    }
+
+    #[test]
+    fn srv_target_is_not_compressed() {
+        use crate::dns::wire::test_utils::assert_name_is_not_compressed;
+
+        let name = Name::new_unchecked("host.example.com");
+        let rdata = SRV {
+            priority: 1,
+            weight: 2,
+            port: 3,
+            target: name.clone(),
+        };
+        assert_name_is_not_compressed(&rdata, &name);
     }
 }
