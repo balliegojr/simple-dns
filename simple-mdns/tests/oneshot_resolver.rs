@@ -27,6 +27,42 @@ fn get_oneshot_responder(srv_name: Name<'static>) -> SimpleMdnsResponder {
 }
 
 #[test]
+fn one_shot_resolver_timeout_with_other_traffic() {
+    let mut other_response = simple_dns::Packet::new_reply(0);
+    let (_, address) = socket_addr_to_srv_and_address(
+        &Name::new_unchecked("_sync_other._tcp.local"),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080),
+        10,
+    );
+    other_response.answers.push(address);
+    let response = other_response.build_bytes_vec().unwrap();
+    let query = simple_dns::Packet::new_query(0).build_bytes_vec().unwrap();
+
+    // The gaps between the packets are shorter than the read timeout of the resolver
+    let traffic = thread::spawn(move || {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        for _ in 0..200 {
+            socket.send_to(&response, "224.0.0.251:5353").unwrap();
+            socket.send_to(&query, "224.0.0.251:5353").unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let mut resolver = OneShotMdnsResolver::new().expect("Failed to create resolver");
+    resolver.set_query_timeout(Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    let answer = resolver.query_service_address("_sync_miss_traffic._tcp.local");
+    let elapsed = start.elapsed();
+    traffic.join().unwrap();
+
+    assert!(answer.unwrap().is_none());
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "timeout after {elapsed:?}"
+    );
+}
+
+#[test]
 fn one_shot_resolver_address_query() {
     let _responder = get_oneshot_responder(Name::new_unchecked("_sync._tcp.local"));
     thread::sleep(Duration::from_millis(500));
