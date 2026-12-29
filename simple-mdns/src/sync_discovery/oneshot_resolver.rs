@@ -162,31 +162,17 @@ impl OneShotMdnsResolver {
                 }
             };
 
-            let port = response
-                .answers
-                .iter()
-                .filter(|a| a.name == parsed_name_service && a.match_qtype(TYPE::SRV.into()))
-                .find_map(|a| match &a.rdata {
-                    RData::SRV(srv) => Some(srv.port),
-                    _ => None,
-                });
+            let Some((srv, address)) = crate::find_service(&response, &parsed_name_service) else {
+                continue;
+            };
 
-            let mut address = response
-                .additional_records
-                .iter()
-                .filter(|a| a.name == parsed_name_service && a.match_qtype(TYPE::A.into()))
-                .find_map(|a| match &a.rdata {
-                    RData::A(a) => Some(IpAddr::V4(Ipv4Addr::from(a.address))),
-                    RData::AAAA(aaaa) => Some(IpAddr::V6(Ipv6Addr::from(aaaa.address))),
-                    _ => None,
-                });
+            let address = match address {
+                Some(address) => Some(address),
+                None => self.query_service_address(&srv.target.to_string())?,
+            };
 
-            if port.is_some() && address.is_none() {
-                address = self.query_service_address(service_name)?;
-            }
-
-            if let (Some(port), Some(address)) = (port, address) {
-                return Ok(Some(SocketAddr::new(address, port)));
+            if let Some(address) = address {
+                return Ok(Some(SocketAddr::new(address, srv.port)));
             }
         }
 
