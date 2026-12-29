@@ -28,6 +28,8 @@
   QTYPE values are accepted
 
 ### Fix
+- Writing an IPSECKEY record in an uncompressed packet no longer gives an RDLENGTH 2 bytes too
+  large, which made the packet fail to parse. `IPSECKEY::len()` now returns the written length [#103]
 - Writing fails, instead of truncating values, for an OPCODE above 15, an RCODE that does not fit (above 15 without an
   OPT record) and for section counts or lengths that are too large
 - The names in RP, AFSDB, RT and NSAP-PTR records are no longer compressed outside of mDNS
