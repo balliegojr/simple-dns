@@ -1,12 +1,12 @@
 use crate::{
     bytes_buffer::BytesBuffer,
     dns::{Wire, WireParse, WireWrite, WireWriter},
-    lib::{BTreeMap, Cow, Vec},
+    lib::{Cow, Vec},
     Name,
 };
 use crate::{ParsingOptions, WritingOptions};
 
-use super::{RR, TYPE};
+use super::{type_bitmap, RR, TYPE};
 
 /// A NSEC record see [rfc4034](https://datatracker.ietf.org/doc/html/rfc4034#section-4)
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
@@ -36,31 +36,7 @@ impl<'a> WireParse<'a> for NSEC<'a> {
         Self: Sized,
     {
         let next_name = Name::parse(data, options)?;
-        let mut type_bit_maps = Vec::new();
-        let mut prev_window_block = None;
-
-        while data.has_remaining() {
-            let window_block = data.get_u8()?;
-            if let Some(prev_window_block) = prev_window_block {
-                if window_block <= prev_window_block {
-                    return Err(crate::SimpleDnsError::InvalidDnsPacket);
-                }
-            }
-
-            prev_window_block = Some(window_block);
-
-            let bitmap_length = data.get_u8()? as usize;
-            if bitmap_length == 0 || bitmap_length > 32 {
-                return Err(crate::SimpleDnsError::InvalidDnsPacket);
-            }
-
-            let bitmap = data.get_slice(bitmap_length)?;
-
-            type_bit_maps.push(NsecTypeBitMap {
-                window_block,
-                bitmap: Cow::Borrowed(bitmap),
-            });
-        }
+        let type_bit_maps = type_bitmap::parse(data)?;
 
         Ok(Self {
             next_name,
@@ -78,18 +54,7 @@ impl<'a> WireWrite<'a> for NSEC<'a> {
         let options = options.disable_compression_if_dns();
         self.next_name.write_to(out, &options)?;
 
-        let mut sorted = self.type_bit_maps.clone();
-        sorted.sort_by_key(|a| a.window_block);
-
-        for record in sorted.iter() {
-            out.write_all(&[record.window_block])?;
-            let len = u8::try_from(record.bitmap.len())
-                .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
-            out.write_all(&[len])?;
-            out.write_all(&record.bitmap)?;
-        }
-
-        Ok(())
+        type_bitmap::write(&self.type_bit_maps, out)
     }
 }
 
@@ -99,12 +64,7 @@ impl<'a> Wire<'a> for NSEC<'a> {
     fn len(&self) -> usize {
         // To calculate the len it is necessary to get the len of all the bitmaps in the nsec record
         // Type Bit Maps Field = ( Window Block # | Bitmap Length | Bitmap )+
-        self.next_name.len()
-            + self
-                .type_bit_maps
-                .iter()
-                .map(|el| el.bitmap.len() + 2) // each type window has 2 bytes + bitmap data
-                .sum::<usize>()
+        self.next_name.len() + type_bitmap::len(&self.type_bit_maps)
     }
 }
 
@@ -113,94 +73,27 @@ impl<'a> NSEC<'a> {
     ///
     /// Bitmaps are constructed and windowed according to [RFC 4034 Section 4.1.2](https://datatracker.ietf.org/doc/html/rfc4034#section-4.1.2).
     pub fn from_types(next_name: Name<'a>, types: &[TYPE]) -> Self {
-        let mut windows: BTreeMap<u8, [u8; 32]> = BTreeMap::new();
-        let mut max_bytes: BTreeMap<u8, usize> = BTreeMap::new();
-
-        for &ty in types {
-            let type_code = u16::from(ty);
-            let window = (type_code / 256) as u8;
-            let offset_in_window = (type_code % 256) as usize;
-            let byte_idx = offset_in_window / 8;
-            let bit_idx = offset_in_window % 8;
-
-            let bitmap = windows.entry(window).or_insert([0u8; 32]);
-            bitmap[byte_idx] |= 0x80 >> bit_idx;
-
-            let max_byte = max_bytes.entry(window).or_insert(0);
-            if byte_idx > *max_byte {
-                *max_byte = byte_idx;
-            }
-        }
-
-        let type_bit_maps = windows
-            .into_iter()
-            .map(|(window_block, bitmap)| {
-                let len = max_bytes.get(&window_block).copied().unwrap_or(0) + 1;
-                NsecTypeBitMap {
-                    window_block,
-                    bitmap: Cow::Owned(bitmap[..len].to_vec()),
-                }
-            })
-            .collect();
-
         Self {
             next_name,
-            type_bit_maps,
+            type_bit_maps: type_bitmap::from_types(types),
         }
     }
 
     /// Returns `true` if the type bit maps indicate the presence of `ty`.
     pub fn contains(&self, ty: TYPE) -> bool {
-        let type_code = u16::from(ty);
-        let window = (type_code / 256) as u8;
-        let offset_in_window = (type_code % 256) as usize;
-        let byte_idx = offset_in_window / 8;
-        let bit_mask = 0x80 >> (offset_in_window % 8);
-
-        for map in &self.type_bit_maps {
-            if map.window_block == window {
-                return map
-                    .bitmap
-                    .get(byte_idx)
-                    .is_some_and(|byte| (byte & bit_mask) != 0);
-            }
-        }
-        false
+        type_bitmap::contains(&self.type_bit_maps, ty)
     }
 
     /// Iterates over all [`TYPE`]s represented in this record's type bit maps.
     pub fn types(&self) -> impl Iterator<Item = TYPE> + '_ {
-        self.type_bit_maps.iter().flat_map(|map| {
-            let window_base = (map.window_block as u16) * 256;
-            map.bitmap
-                .iter()
-                .enumerate()
-                .flat_map(move |(byte_idx, &byte)| {
-                    (0..8).filter_map(move |bit_idx| {
-                        if (byte & (0x80 >> bit_idx)) != 0 {
-                            let type_code = window_base + (byte_idx as u16) * 8 + (bit_idx as u16);
-                            Some(TYPE::from(type_code))
-                        } else {
-                            None
-                        }
-                    })
-                })
-        })
+        type_bitmap::types(&self.type_bit_maps)
     }
 
     /// Transforms the inner data into its owned type
     pub fn into_owned<'b>(self) -> NSEC<'b> {
-        let type_bit_maps = self
-            .type_bit_maps
-            .into_iter()
-            .map(|x| NsecTypeBitMap {
-                window_block: x.window_block,
-                bitmap: x.bitmap.into_owned().into(),
-            })
-            .collect();
         NSEC {
             next_name: self.next_name.into_owned(),
-            type_bit_maps,
+            type_bit_maps: type_bitmap::into_owned(self.type_bit_maps),
         }
     }
 }
@@ -324,5 +217,13 @@ mod tests {
         use crate::dns::test_utils::{answer, assert_rejected};
 
         assert_rejected(&answer(47, &[0, 0, 0]));
+    }
+
+    #[test]
+    fn trailing_zeros_are_accepted() {
+        use crate::dns::test_utils::{answer, assert_round_trip};
+
+        // Trailing zero octets are kept as received
+        assert_round_trip(&answer(47, &[0, 0, 2, 0x40, 0]));
     }
 }

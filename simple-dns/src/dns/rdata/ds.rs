@@ -130,4 +130,40 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn parse_cds_sample() {
+        use crate::{dns::test_utils::sample_rdata, rdata::RData};
+
+        let RData::CDS(rdata) = sample_rdata("CDS") else {
+            unreachable!()
+        };
+        assert_eq!(12892, rdata.key_tag);
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn parse_dlv_sample() {
+        use crate::{dns::test_utils::sample_rdata, rdata::RData};
+
+        let RData::DLV(rdata) = sample_rdata("DLV") else {
+            unreachable!()
+        };
+        assert_eq!(12892, rdata.key_tag);
+    }
+
+    #[test]
+    fn truncated_cds_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(59, &[0; 3]));
+    }
+
+    #[test]
+    fn truncated_dlv_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(32769, &[0; 3]));
+    }
 }

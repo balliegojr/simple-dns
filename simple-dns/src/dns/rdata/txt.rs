@@ -436,4 +436,40 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn parse_spf_sample() {
+        use crate::{dns::test_utils::sample_rdata, rdata::RData};
+
+        let RData::SPF(rdata) = sample_rdata("SPF") else {
+            unreachable!()
+        };
+        assert_eq!(1, rdata.iter_raw().count());
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn parse_resinfo_sample() {
+        use crate::{dns::test_utils::sample_rdata, rdata::RData};
+
+        let RData::RESINFO(rdata) = sample_rdata("RESINFO") else {
+            unreachable!()
+        };
+        assert_eq!(3, rdata.iter_raw().count());
+    }
+
+    #[test]
+    fn truncated_spf_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(99, &[2, b'a']));
+    }
+
+    #[test]
+    fn truncated_resinfo_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(261, &[2, b'a']));
+    }
 }

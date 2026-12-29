@@ -107,6 +107,59 @@ pub use dname::DNAME;
 mod px;
 pub use px::PX;
 
+mod amtrelay;
+pub use amtrelay::AMTRELAY;
+
+mod apl;
+pub use apl::{APLItem, APL};
+
+mod type_bitmap;
+
+mod csync;
+pub use csync::CSYNC;
+
+mod hip;
+pub use hip::HIP;
+
+mod l32;
+pub use l32::L32;
+
+mod l64;
+pub use l64::L64;
+
+mod lp;
+pub use lp::LP;
+
+mod nid;
+pub use nid::NID;
+
+mod nsec3;
+pub use nsec3::NSEC3;
+
+mod nsec3param;
+pub use nsec3param::NSEC3PARAM;
+
+mod nxt;
+pub use nxt::NXT;
+
+mod openpgpkey;
+pub use openpgpkey::OPENPGPKEY;
+
+mod sshfp;
+pub use sshfp::SSHFP;
+
+mod tkey;
+pub use tkey::TKEY;
+
+mod tlsa;
+pub use tlsa::TLSA;
+
+mod tsig;
+pub use tsig::TSIG;
+
+mod uri;
+pub use uri::URI;
+
 /// Returns true for record data in a version or format that is not implemented, which is kept as
 /// it is
 fn has_unknown_format(data: &BytesBuffer, rdatatype: TYPE) -> bool {
@@ -118,6 +171,8 @@ fn has_unknown_format(data: &BytesBuffer, rdatatype: TYPE) -> bool {
     match rdatatype {
         // The second octet is the gateway type
         TYPE::IPSECKEY => second > 3,
+        // The low bits of the second octet are the relay type
+        TYPE::AMTRELAY => second & 0x7f > 3,
         // The first octet is the version
         TYPE::LOC => first != 0,
         _ => false,
@@ -182,6 +237,46 @@ macros::rr_wrapper! {
     HTTPS: SVCB = 65
 }
 
+macros::rr_wrapper! {
+    #[doc = "Signature (Obsolete - use RRSIG), [RFC 2535](https://www.rfc-editor.org/rfc/rfc2535#section-4)"]
+    SIG: RRSIG = 24
+}
+
+macros::rr_wrapper! {
+    #[doc = "Public key, [RFC 2535](https://www.rfc-editor.org/rfc/rfc2535#section-3)"]
+    KEY: DNSKEY = 25
+}
+
+macros::rr_wrapper! {
+    #[doc = "S/MIME certificate association, [RFC 8162](https://www.rfc-editor.org/rfc/rfc8162)"]
+    SMIMEA: TLSA = 53
+}
+
+macros::rr_wrapper! {
+    #[doc = "Child copy of the DS record, [RFC 7344](https://www.rfc-editor.org/rfc/rfc7344)"]
+    CDS: DS = 59
+}
+
+macros::rr_wrapper! {
+    #[doc = "Child copy of the DNSKEY record, [RFC 7344](https://www.rfc-editor.org/rfc/rfc7344)"]
+    CDNSKEY: DNSKEY = 60
+}
+
+macros::rr_wrapper! {
+    #[doc = "Sender policy framework (Obsolete - use TXT), [RFC 7208](https://www.rfc-editor.org/rfc/rfc7208#section-3.1)"]
+    SPF: TXT = 99
+}
+
+macros::rr_wrapper! {
+    #[doc = "Resolver information, [RFC 9606](https://www.rfc-editor.org/rfc/rfc9606)"]
+    RESINFO: TXT = 261
+}
+
+macros::rr_wrapper! {
+    #[doc = "DNSSEC lookaside validation (Historic), [RFC 4431](https://www.rfc-editor.org/rfc/rfc4431)"]
+    DLV: DS = 32769
+}
+
 macros::rdata_enum! {
     A,
     AAAA,
@@ -226,42 +321,32 @@ macros::rdata_enum! {
     X25<'a>,
     DNAME<'a>,
     PX<'a>,
+    SIG<'a>,
+    KEY<'a>,
+    NXT<'a>,
+    APL<'a>,
+    SSHFP<'a>,
+    HIP<'a>,
+    NSEC3<'a>,
+    NSEC3PARAM<'a>,
+    TLSA<'a>,
+    SMIMEA<'a>,
+    CDS<'a>,
+    CDNSKEY<'a>,
+    OPENPGPKEY<'a>,
+    CSYNC<'a>,
+    SPF<'a>,
+    NID,
+    L32,
+    L64,
+    LP<'a>,
+    TKEY<'a>,
+    TSIG<'a>,
+    URI<'a>,
+    AMTRELAY<'a>,
+    RESINFO<'a>,
+    DLV<'a>,
 }
-
-/*
-Not implemented
-
-SIG        - RFC 2535
-KEY        - RFC 2535 & RFC 2930
-
-TKEY       - RFC 2930
-
-APL        - RFC 3123
-
-SSHFP      - RFC 4255
-
-DLV        - RFC 4431
-
-NSEC3PARAM - RFC 5155
-NSEC3      - RFC 5155
-
-TLSA       - RFC 6698
-
-OPENPGPKEY - RFC 7929
-
-URI        - RFC 7553
-
-CSYNC      - RFC 7477
-
-CDS        - RFC 7344
-CDNSKEY    - RFC 7344
-
-SMIMEA     - RFC 8162
-
-HIP        - RFC 8005
-
-TSIG       - RFC 8945
-*/
 
 #[cfg(test)]
 mod tests {

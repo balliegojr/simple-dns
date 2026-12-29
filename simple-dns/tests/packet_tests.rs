@@ -212,7 +212,8 @@ fn parse_rejects_packets_following_too_many_pointers() {
     // entry, and every later 16 bytes record has an owner that follows the whole chain
     let mut bytes = vec![0u8; 12];
     bytes[2] = 0x80;
-    bytes.extend_from_slice(&[0, 0, 99, 0, 1, 0, 0, 0, 60, 0, 0]);
+    // The type is from the private use range, so the rdata is not interpreted
+    bytes.extend_from_slice(&[0, 0xff, 0, 0, 1, 0, 0, 0, 60, 0, 0]);
     let rdata_start = bytes.len();
     bytes.extend_from_slice(&[1, b'a', 0]);
     let mut top = rdata_start;

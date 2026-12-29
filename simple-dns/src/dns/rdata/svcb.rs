@@ -138,13 +138,8 @@ impl<'a> WireParse<'a> for SVCB<'a> {
     {
         let priority = data.get_u16()?;
 
-        // RFC 9460 section 2.2, the TargetName is not compressed. A compressed name never takes
-        // as many bytes as the name it stands for
-        let start = data.offset();
-        let target = Name::parse(data, options)?;
-        if data.offset() - start != target.len() {
-            return Err(crate::SimpleDnsError::InvalidDnsPacket);
-        }
+        // RFC 9460 section 2.2, the TargetName is not compressed
+        let target = Name::parse(data, &mut options.prevent_compression())?;
         let mut params = BTreeMap::new();
 
         // RFC 9460 section 2.4.2, the parameters of a record in AliasMode are ignored
