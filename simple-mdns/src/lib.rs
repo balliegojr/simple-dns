@@ -40,6 +40,39 @@ pub(crate) fn parse_packet(data: &[u8]) -> simple_dns::Result<Packet<'_>> {
     Packet::parse_with(data, options)
 }
 
+/// Finds the SRV record of `service_name` in the packet, and the address of the host it targets if
+/// the packet has it
+#[allow(unused)]
+pub(crate) fn find_service<'b>(
+    packet: &'b Packet<'b>,
+    service_name: &simple_dns::Name<'_>,
+) -> Option<(&'b simple_dns::rdata::SRV<'b>, Option<std::net::IpAddr>)> {
+    let srv = packet.answers.iter().find_map(|r| match &r.rdata {
+        RData::SRV(srv) if r.name == *service_name => Some(srv),
+        _ => None,
+    })?;
+
+    let addresses = || {
+        packet
+            .answers
+            .iter()
+            .chain(&packet.additional_records)
+            .filter(|r| r.name == srv.target)
+    };
+    let ipv4 = addresses().find_map(|r| match &r.rdata {
+        RData::A(a) => Some(std::net::Ipv4Addr::from(a.address).into()),
+        _ => None,
+    });
+    let address = ipv4.or_else(|| {
+        addresses().find_map(|r| match &r.rdata {
+            RData::AAAA(aaaa) => Some(std::net::Ipv6Addr::from(aaaa.address).into()),
+            _ => None,
+        })
+    });
+
+    Some((srv, address))
+}
+
 #[allow(unused)]
 pub(crate) fn build_reply<'b>(
     packet: simple_dns::Packet,
@@ -267,6 +300,43 @@ mod tests {
         assert!(!unicast_response);
         assert_eq!(1, reply.answers.len());
         assert_eq!(2, reply.additional_records.len());
+    }
+
+    #[test]
+    fn find_service_uses_the_address_of_the_target() {
+        let service = Name::new_unchecked("inst._http._tcp.local");
+        let host = Name::new_unchecked("host.local");
+        let mut packet = Packet::new_reply(0);
+        let mut srv = port_to_srv_record(&service, 8080, 60);
+        if let RData::SRV(srv) = &mut srv.rdata {
+            srv.target = host.clone();
+        }
+
+        assert!(find_service(&packet, &service).is_none());
+
+        packet.answers.push(srv);
+        let (found, address) = find_service(&packet, &service).unwrap();
+        assert_eq!((8080, &host), (found.port, &found.target));
+        assert_eq!(None, address);
+
+        // An address of another host is not the one of the service
+        packet.additional_records.push(ip_addr_to_resource_record(
+            &Name::new_unchecked("other.local"),
+            Ipv4Addr::BROADCAST.into(),
+            60,
+        ));
+        assert_eq!(None, find_service(&packet, &service).unwrap().1);
+
+        for address in [
+            std::net::IpAddr::from(Ipv6Addr::LOCALHOST),
+            // IPv4 is preferred
+            Ipv4Addr::LOCALHOST.into(),
+        ] {
+            packet
+                .additional_records
+                .push(ip_addr_to_resource_record(&host, address, 60));
+            assert_eq!(Some(address), find_service(&packet, &service).unwrap().1);
+        }
     }
 
     #[test]

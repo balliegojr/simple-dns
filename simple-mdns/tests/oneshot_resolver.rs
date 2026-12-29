@@ -2,15 +2,18 @@
 #![cfg(not(target_os = "macos"))]
 
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     str::FromStr,
     thread,
     time::Duration,
 };
 
-use simple_dns::Name;
+use simple_dns::{
+    rdata::{RData, SRV},
+    Name, Packet, ResourceRecord, CLASS,
+};
 use simple_mdns::{
-    conversion_utils::socket_addr_to_srv_and_address,
+    conversion_utils::{ip_addr_to_resource_record, socket_addr_to_srv_and_address},
     sync_discovery::{OneShotMdnsResolver, SimpleMdnsResponder},
 };
 
@@ -57,4 +60,41 @@ fn one_shot_resolver_timeout() {
     assert!(answer.is_ok());
     let answer = answer.unwrap();
     assert!(answer.is_none());
+}
+
+#[test]
+fn one_shot_resolver_uses_the_address_of_the_srv_target() {
+    let host = Name::new_unchecked("_sync_target_host.local");
+    let mut response = Packet::new_reply(0);
+    response.answers.push(ResourceRecord::new(
+        Name::new_unchecked("_sync_target._tcp.local"),
+        CLASS::IN,
+        10,
+        RData::SRV(SRV {
+            priority: 0,
+            weight: 0,
+            port: 8080,
+            target: host.clone(),
+        }),
+    ));
+    response.additional_records.push(ip_addr_to_resource_record(
+        &host,
+        Ipv4Addr::LOCALHOST.into(),
+        10,
+    ));
+    let response = response.build_bytes_vec().unwrap();
+
+    let resolver = OneShotMdnsResolver::new().expect("Failed to create resolver");
+    let responder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+        socket.send_to(&response, "224.0.0.251:5353").unwrap();
+    });
+
+    let answer = resolver.query_service_address_and_port("_sync_target._tcp.local");
+    responder.join().unwrap();
+    assert_eq!(
+        Some(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 8080)),
+        answer.unwrap()
+    );
 }
