@@ -49,6 +49,9 @@ pub use null::NULL;
 mod opt;
 pub use opt::{OPTCode, OPT};
 
+mod edns;
+pub use edns::{ClientSubnet, Cookie, EDNSOption, ExtendedError, InfoCode, ReportChannel};
+
 mod route_through;
 pub use route_through::RouteThrough;
 

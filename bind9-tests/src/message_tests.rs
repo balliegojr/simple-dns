@@ -333,3 +333,116 @@ fn svcb_with_no_default_alpn_and_no_alpn_is_rejected() {
     let bytes = svcb_message(1, ROOT, &[(2, &[])]);
     assert_accepted(&bytes, false, false, "no-default-alpn without alpn");
 }
+
+fn typed_options() -> Vec<EDNSOption<'static>> {
+    let subnet = |address: &str, source| {
+        EDNSOption::ClientSubnet(ClientSubnet::new(address.parse().unwrap(), source, 0).unwrap())
+    };
+    let cookie = |server: Option<Vec<u8>>| {
+        EDNSOption::Cookie(Cookie::new(*b"abcdefgh", server.map(Into::into)).unwrap())
+    };
+
+    vec![
+        EDNSOption::Nsid(b"ns1".to_vec().into()),
+        subnet("192.0.2.0", 23),
+        subnet("2001:db8::", 32),
+        subnet("0.0.0.0", 0),
+        EDNSOption::ClientSubnet(ClientSubnet::unspecified()),
+        cookie(None),
+        cookie(Some(vec![1; 8])),
+        cookie(Some(vec![1; 32])),
+        EDNSOption::TcpKeepalive(None),
+        EDNSOption::TcpKeepalive(Some(300)),
+        EDNSOption::padding(16),
+        EDNSOption::ExtendedError(
+            ExtendedError::new(InfoCode::DnssecBogus, "bogus".into()).unwrap(),
+        ),
+        EDNSOption::ReportChannel(
+            ReportChannel::new(Name::new_unchecked("agent.example.com")).unwrap(),
+        ),
+    ]
+}
+
+fn edns_with(option: &OPTCode) -> Edns {
+    let mut options = option.code.to_be_bytes().to_vec();
+    options.extend_from_slice(&(option.data.len() as u16).to_be_bytes());
+    options.extend_from_slice(&option.data);
+
+    Edns {
+        rcode: 0,
+        version: 0,
+        flags: 0,
+        udp_size: 1232,
+        options,
+    }
+}
+
+#[test]
+fn typed_options_are_bind9_compatible() {
+    for option in typed_options() {
+        let expected = edns_with(&option.clone().into());
+
+        // Written by simple-dns, read by bind9
+        let mut packet = Packet::new_reply(1);
+        *packet.opt_mut() = Some(OPT {
+            opt_codes: vec![option.clone().into()],
+            udp_packet_size: 1232,
+            version: 0,
+            flags: 0,
+        });
+        assert_eq!(expected, parse_edns(&packet.build_bytes_vec().unwrap()));
+
+        // Written by bind9, read by simple-dns
+        let bytes = render_edns(&expected);
+        let packet = Packet::parse(&bytes).expect("failed to parse bind9 message");
+        let options: Vec<_> = packet.opt().unwrap().options().collect();
+        assert_eq!(vec![Ok(option)], options);
+    }
+}
+
+#[test]
+fn invalid_options_are_rejected_by_bind9_too() {
+    let cases: &[(u16, &[u8])] = &[
+        (8, b"\x00\x01\x00"),
+        (8, b"\x00\x01\x21\x00\xc0\x00\x02\x01\x00"),
+        (8, b"\x00\x01\x00\x21"),
+        (8, b"\x00\x01\x18\x00\xc0\x00"),
+        (8, b"\x00\x01\x17\x00\xc0\x00\x03"),
+        (8, b"\x00\x00\x08\x00\x01"),
+        (8, b"\x00\x00\x00\x08"),
+        (10, b"1234567"),
+        (10, b"123456789"),
+        (15, b"\x00"),
+        (15, b"\x00\x00\xff"),
+        (15, b"\x00\x00\xef\xbb\xbf"),
+        (18, b""),
+        (18, b"\x01a"),
+        (18, b"\x01a\x00\x00"),
+        (18, b"\xc0\x00"),
+    ];
+
+    for &(code, data) in cases {
+        let option = OPTCode {
+            code,
+            data: data.to_vec().into(),
+        };
+
+        let mut packet = Packet::new_reply(1);
+        *packet.opt_mut() = Some(OPT {
+            opt_codes: vec![option.clone()],
+            udp_packet_size: 1232,
+            version: 0,
+            flags: 0,
+        });
+        let bytes = packet.build_bytes_vec().unwrap();
+
+        assert!(
+            EDNSOption::try_from(option).is_err(),
+            "simple-dns accepted code {code}, data {data:?}"
+        );
+        assert!(
+            !accepts_message(&bytes),
+            "bind9 accepted code {code}, data {data:?}"
+        );
+    }
+}
