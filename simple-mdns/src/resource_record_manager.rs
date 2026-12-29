@@ -231,12 +231,19 @@ impl DomainResourceFilter {
     }
 }
 
+/// Returns the labels of `name` from last to first, so the key of a domain is a prefix of the keys
+/// of its subdomains, and of no other key.
+///
+/// Each label is preceded by its length, as in the wire format, and is in lowercase because names
+/// are case-insensitive
 fn get_key(name: &Name) -> Vec<u8> {
-    name.get_labels()
-        .iter()
-        .rev()
-        .flat_map(|label| label.to_string().into_bytes())
-        .collect()
+    let mut key = Vec::new();
+    for label in name.get_labels().iter().rev() {
+        key.push(label.len() as u8);
+        key.extend(label.as_ref().iter().map(u8::to_ascii_lowercase));
+    }
+
+    key
 }
 
 /// Provides known service expiration and refresh times
@@ -446,6 +453,56 @@ mod tests {
             DomainResourceFilter::authoritative(false)
         )
         .is_empty());
+    }
+
+    fn find<'a>(
+        resources: &'a ResourceRecordManager<'a>,
+        name: &'static str,
+        filter: DomainResourceFilter,
+    ) -> Vec<String> {
+        let mut names: Vec<_> = resources
+            .get_domain_resources(&Name::new_unchecked(name), filter)
+            .flatten()
+            .map(|r| r.name.to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn host_record(name: &'static str) -> ResourceRecord<'static> {
+        ResourceRecord::new(
+            Name::new_unchecked(name),
+            simple_dns::CLASS::IN,
+            60,
+            RData::A(A::from(Ipv4Addr::LOCALHOST)),
+        )
+    }
+
+    #[test]
+    pub fn test_names_are_case_insensitive() {
+        let mut resources = ResourceRecordManager::new();
+        resources.add_authoritative_resource(host_record("MyHost.local"));
+
+        for name in ["MyHost.local", "myhost.local", "MYHOST.LOCAL"] {
+            let found = find(&resources, name, DomainResourceFilter::authoritative(true));
+            assert_eq!(vec!["MyHost.local"], found);
+        }
+    }
+
+    #[test]
+    pub fn test_names_are_compared_by_label() {
+        let mut resources = ResourceRecordManager::new();
+        for name in ["host.local", "host2.local", "a.host.local", "b.ca", "ab.c"] {
+            resources.add_authoritative_resource(host_record(name));
+        }
+
+        let authoritative = DomainResourceFilter::authoritative;
+        assert_eq!(
+            vec!["a.host.local", "host.local"],
+            find(&resources, "host.local", authoritative(true))
+        );
+        assert_eq!(vec!["b.ca"], find(&resources, "b.ca", authoritative(false)));
+        assert_eq!(vec!["ab.c"], find(&resources, "ab.c", authoritative(false)));
     }
 
     #[test]
