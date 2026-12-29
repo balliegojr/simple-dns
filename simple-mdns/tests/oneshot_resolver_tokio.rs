@@ -100,3 +100,30 @@ async fn one_shot_resolver_uses_the_address_of_the_srv_target() {
         answer.unwrap()
     );
 }
+
+#[tokio::test]
+async fn one_shot_resolver_skips_records_of_other_types() {
+    let name = Name::new_unchecked("_async_many._tcp.local");
+    let mut response = Packet::new_reply(0);
+    let (srv, address) = socket_addr_to_srv_and_address(
+        &name,
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080),
+        10,
+    );
+    response.answers.push(srv);
+    response.answers.push(address);
+    let response = response.build_bytes_vec().unwrap();
+
+    let resolver = OneShotMdnsResolver::new().expect("Failed to create resolver");
+    let responder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+        socket.send_to(&response, "224.0.0.251:5353").unwrap();
+    });
+
+    let answer = resolver
+        .query_service_address("_async_many._tcp.local")
+        .await;
+    responder.join().unwrap();
+    assert_eq!(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), answer.unwrap());
+}

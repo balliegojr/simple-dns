@@ -113,11 +113,12 @@ impl OneShotMdnsResolver {
                     continue;
                 }
 
-                return match anwser.rdata {
-                    RData::A(a) => Ok(Some(IpAddr::V4(Ipv4Addr::from(a.address)))),
-                    RData::AAAA(aaaa) => Ok(Some(IpAddr::V6(Ipv6Addr::from(aaaa.address)))),
-                    _ => Ok(None),
-                };
+                match anwser.rdata {
+                    RData::A(a) => return Ok(Some(IpAddr::V4(Ipv4Addr::from(a.address)))),
+                    RData::AAAA(aaaa) => return Ok(Some(IpAddr::V6(Ipv6Addr::from(aaaa.address)))),
+                    // Records of other types can have the same name
+                    _ => continue,
+                }
             }
         }
 
