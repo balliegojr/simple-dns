@@ -8,6 +8,10 @@ use simple_dns::{Name, ResourceRecord};
 
 use crate::{InstanceInformation, SimpleMdnsError};
 
+/// Records received less than one second before a record with the cache-flush bit are part of the
+/// same set, and are not replaced by it, see RFC 6762 section 10.2
+const FLUSH_DELAY: Duration = Duration::from_secs(1);
+
 #[derive(Debug)]
 pub struct ResourceRecordManager<'a> {
     authoritative: Trie<Vec<u8>, HashSet<ResourceRecord<'a>>>,
@@ -51,19 +55,24 @@ impl<'a> ResourceRecordManager<'a> {
 
         let exp_info = ExpirationInfo::new(resource.ttl);
         match self.cached.get_mut(&key) {
-            Some(resources) if resource.cache_flush => {
-                resources.remove(&resource);
-            }
             Some(resources) => {
+                if resource.cache_flush {
+                    resources.retain(|cached, cached_info| {
+                        cached.class != resource.class
+                            || cached.rdata.type_code() != resource.rdata.type_code()
+                            || exp_info.added.duration_since(cached_info.added) <= FLUSH_DELAY
+                    });
+                }
+
+                // A record with a TTL of zero expires right away
                 resources.insert(resource, exp_info);
             }
-            None if !resource.cache_flush => {
+            None => {
                 let mut resources = HashMap::new();
                 resources.insert(resource, exp_info);
 
                 self.cached.insert(key, resources);
             }
-            _ => {}
         }
     }
 
@@ -254,6 +263,7 @@ fn get_key(name: &Name) -> Vec<u8> {
 /// Provides known service expiration and refresh times
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 struct ExpirationInfo {
+    added: Instant,
     refresh_at: Instant,
     expire_at: Instant,
 }
@@ -270,6 +280,7 @@ impl ExpirationInfo {
         };
 
         Self {
+            added,
             expire_at,
             refresh_at,
         }
@@ -381,6 +392,74 @@ mod tests {
                 .next()
                 .unwrap()
         );
+    }
+
+    fn txt_record(value: &'static str, ttl: u32) -> ResourceRecord<'static> {
+        ResourceRecord::new(
+            Name::new_unchecked("a._srv1._tcp.local"),
+            simple_dns::CLASS::IN,
+            ttl,
+            RData::TXT(TXT::new().with_string(value).unwrap()),
+        )
+    }
+
+    fn cached_records<'a>(resources: &'a ResourceRecordManager<'a>) -> Vec<&'a ResourceRecord<'a>> {
+        resources
+            .get_domain_resources(
+                &Name::new_unchecked("a._srv1._tcp.local"),
+                DomainResourceFilter::cached(),
+            )
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    pub fn test_cache_flush_record_is_cached() {
+        let mut resources = ResourceRecordManager::new();
+        resources.add_cached_resource(txt_record("version=1", 60).with_cache_flush(true));
+        assert_eq!(
+            vec![&txt_record("version=1", 60)],
+            cached_records(&resources)
+        );
+
+        // Refreshing the same record keeps it
+        resources.add_cached_resource(txt_record("version=1", 60).with_cache_flush(true));
+        assert_eq!(1, cached_records(&resources).len());
+    }
+
+    #[test]
+    pub fn test_cache_flush_replaces_only_older_records_of_the_same_type() {
+        let mut resources = ResourceRecordManager::new();
+        resources.add_cached_resource(txt_record("version=1", 60));
+        resources.add_cached_resource(ResourceRecord::new(
+            Name::new_unchecked("a._srv1._tcp.local"),
+            simple_dns::CLASS::IN,
+            60,
+            RData::A(A::from(Ipv4Addr::LOCALHOST)),
+        ));
+
+        // Records received within a second are part of the same set
+        resources.add_cached_resource(txt_record("version=2", 60).with_cache_flush(true));
+        assert_eq!(3, cached_records(&resources).len());
+
+        std::thread::sleep(Duration::from_millis(1100));
+        resources.add_cached_resource(txt_record("version=3", 60).with_cache_flush(true));
+
+        let cached = cached_records(&resources);
+        assert_eq!(2, cached.len());
+        assert!(cached.contains(&&txt_record("version=3", 60)));
+        assert!(cached.iter().any(|r| matches!(r.rdata, RData::A(_))));
+    }
+
+    #[test]
+    pub fn test_ttl_zero_removes_cached_record() {
+        for cache_flush in [false, true] {
+            let mut resources = ResourceRecordManager::new();
+            resources.add_cached_resource(txt_record("version=1", 60));
+            resources.add_cached_resource(txt_record("version=1", 0).with_cache_flush(cache_flush));
+            std::thread::sleep(Duration::from_millis(1));
+            assert!(cached_records(&resources).is_empty());
+        }
     }
 
     #[test]

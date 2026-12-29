@@ -172,8 +172,8 @@ impl ServiceDiscovery {
     /// section. It is not necessary to call this method manually, it will be called automatically
     /// when the instance is added to the discovery.
     ///
-    /// if `cache_flush` is true, then the resources will have the cache flush flag set, this will
-    /// cause them to be removed from any cache that receives the packet.
+    /// if `cache_flush` is true, then the resources will have the cache flush flag set and a TTL of
+    /// zero, this will cause them to be removed from any cache that receives the packet.
     pub fn announce(&self, cache_flush: bool) {
         let mut packet = Packet::new_reply(0);
         let resource_manager = self.resource_manager.read().unwrap();
@@ -186,7 +186,12 @@ impl ServiceDiscovery {
             if cache_flush {
                 d_resources
                     .filter(|r| r.match_qclass(CLASS::IN.into()))
-                    .for_each(|r| packet.answers.push(r.to_cache_flush_record()));
+                    .for_each(|r| {
+                        // RFC 6762 section 10.1, a TTL of zero removes the record from the caches
+                        let mut goodbye = r.to_cache_flush_record();
+                        goodbye.ttl = 0;
+                        packet.answers.push(goodbye);
+                    });
             } else {
                 d_resources.cloned().for_each(|resource| {
                     if let RData::SRV(srv) = &resource.rdata {
@@ -363,8 +368,10 @@ fn add_response_to_resources(
             return;
         }
 
+        // A TTL of zero announces that the record is gone
+        let active_resources = resources.iter().filter(|r| r.ttl > 0);
         if let Some(instance_information) =
-            InstanceInformation::from_records(service_name, resources.iter())
+            InstanceInformation::from_records(service_name, active_resources)
         {
             if channel.send(instance_information).is_err() {
                 *on_discovery = None
