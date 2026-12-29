@@ -138,8 +138,8 @@ impl ServiceDiscovery {
     /// section. It is not necessary to call this method manually, it will be called automatically
     /// when the instance is added to the discovery.
     ///
-    /// if `cache_flush` is true, then the resources will have the cache flush flag set, this will
-    /// cause them to be removed from any cache that receives the packet.
+    /// if `cache_flush` is true, then the resources will have the cache flush flag set and a TTL of
+    /// zero, this will cause them to be removed from any cache that receives the packet.
     pub async fn announce(&mut self, cache_flush: bool) -> Result<(), SimpleMdnsError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.advertise_tx
@@ -326,7 +326,12 @@ impl ServiceDiscoveryExecutor {
             if cache_flush {
                 d_resources
                     .filter(|r| r.match_qclass(CLASS::IN.into()))
-                    .for_each(|r| packet.answers.push(r.to_cache_flush_record()));
+                    .for_each(|r| {
+                        // RFC 6762 section 10.1, a TTL of zero removes the record from the caches
+                        let mut goodbye = r.to_cache_flush_record();
+                        goodbye.ttl = 0;
+                        packet.answers.push(goodbye);
+                    });
             } else {
                 d_resources.cloned().for_each(|resource| {
                     if let RData::SRV(srv) = &resource.rdata {
@@ -410,9 +415,10 @@ async fn add_response_to_resources(
         return;
     }
 
-    let instance_information = on_discovery
-        .as_ref()
-        .and_then(|_| InstanceInformation::from_records(service_name, resources.iter()));
+    // A TTL of zero announces that the record is gone
+    let instance_information = on_discovery.as_ref().and_then(|_| {
+        InstanceInformation::from_records(service_name, resources.iter().filter(|r| r.ttl > 0))
+    });
 
     {
         let mut resource_manager = resource_manager.write().await;
