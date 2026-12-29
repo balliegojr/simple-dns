@@ -197,6 +197,11 @@ impl OneShotMdnsResolver {
     ) -> Result<Option<Vec<u8>>, SimpleMdnsError> {
         let mut buf = [0u8; 4096];
         loop {
+            // Packets for other queries must not extend the wait
+            if std::time::Instant::now() > query_deadline {
+                return Ok(None);
+            }
+
             match self.receiver_socket.recv_from(&mut buf[..]) {
                 Ok((count, _)) => {
                     if header_buffer::has_flags(&buf, simple_dns::PacketFlag::RESPONSE)?
@@ -206,11 +211,8 @@ impl OneShotMdnsResolver {
                         return Ok(Some(buf[..count].to_vec()));
                     }
                 }
-                Err(_) => {
-                    if std::time::Instant::now() > query_deadline {
-                        return Ok(None);
-                    }
-                }
+                // The socket has a short read timeout, the deadline is checked above
+                Err(_) => continue,
             }
         }
     }
