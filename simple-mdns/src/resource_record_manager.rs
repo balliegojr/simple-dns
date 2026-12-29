@@ -91,6 +91,11 @@ impl<'a> ResourceRecordManager<'a> {
             .unwrap_or(0)
     }
 
+    /// Remove all the authoritative resource records, the cached ones are kept
+    pub fn clear_authoritative(&mut self) {
+        self.authoritative = Default::default();
+    }
+
     /// Remove all resource records
     pub fn clear(&mut self) {
         self.authoritative = Default::default();

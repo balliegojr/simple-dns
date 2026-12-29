@@ -1,7 +1,11 @@
 #![cfg(feature = "async-tokio")]
 #![cfg(not(target_os = "macos"))]
 
-use simple_mdns::{async_discovery::ServiceDiscovery, InstanceInformation};
+use simple_dns::{Name, Packet, Question, CLASS, TYPE};
+use simple_mdns::{
+    async_discovery::{OneShotMdnsResolver, ServiceDiscovery},
+    InstanceInformation,
+};
 use std::{collections::HashMap, error::Error, net::SocketAddr, time::Duration};
 
 fn init_log() {
@@ -339,5 +343,36 @@ async fn service_discovery_can_find_services_ipv6_bunda() -> Result<(), Box<dyn 
         &("[fe80::26fc:f50f:6755:7d68]:8080".parse::<SocketAddr>()?),
         &from_c["b"]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn removed_service_is_not_in_replies() -> Result<(), Box<dyn Error>> {
+    init_log();
+
+    let mut service_discovery = ServiceDiscovery::new(
+        InstanceInformation::new("a".to_string()).with_socket_address("192.168.1.2:8080".parse()?),
+        "_async_gone._tcp.local",
+        60,
+    )?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let mut resolver = OneShotMdnsResolver::new()?;
+    resolver.set_query_timeout(Duration::from_millis(500));
+    let query = || {
+        let mut packet = Packet::new_query(7);
+        packet.questions.push(Question::new(
+            Name::new_unchecked("_async_gone._tcp.local"),
+            TYPE::PTR.into(),
+            CLASS::IN.into(),
+            false,
+        ));
+        packet
+    };
+    assert!(resolver.query_packet(query()).await?.is_some());
+
+    service_discovery.remove_service_from_discovery().await;
+    assert!(resolver.query_packet(query()).await?.is_none());
+
     Ok(())
 }
