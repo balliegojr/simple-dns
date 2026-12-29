@@ -149,8 +149,15 @@ impl<'a> InstanceInformation {
 impl std::hash::Hash for InstanceInformation {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.instance_name.hash(state);
-        self.ip_addresses.iter().for_each(|v| v.hash(state));
-        self.ports.iter().for_each(|v| v.hash(state));
+
+        // Equal sets can iterate in a different order
+        let mut ip_addresses: Vec<_> = self.ip_addresses.iter().collect();
+        ip_addresses.sort_unstable();
+        ip_addresses.hash(state);
+
+        let mut ports: Vec<_> = self.ports.iter().collect();
+        ports.sort_unstable();
+        ports.hash(state);
     }
 }
 
@@ -189,6 +196,21 @@ fn unescaped_instance_name(instance_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_equal_instances_have_the_same_hash() {
+        // Each set has its own random state, which gives a different iteration order
+        let instances: HashSet<_> = (0..50)
+            .map(|_| {
+                (1..=10).fold(InstanceInformation::new("a".into()), |info, i| {
+                    info.with_ip_address(std::net::Ipv4Addr::new(192, 168, 1, i).into())
+                        .with_port(8000 + u16::from(i))
+                })
+            })
+            .collect();
+
+        assert_eq!(1, instances.len());
+    }
 
     #[test]
     fn test_escaped_instance_name_simple() {
