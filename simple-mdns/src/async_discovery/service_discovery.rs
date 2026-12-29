@@ -259,7 +259,7 @@ impl ServiceDiscoveryExecutor {
                 packet,
                 &self.service_name,
                 &self.instance_name,
-                &mut *self.resource_manager.write().await,
+                &self.resource_manager,
                 on_discovery,
             )
             .await;
@@ -370,47 +370,91 @@ async fn add_response_to_resources(
     packet: Packet<'_>,
     service_name: &Name<'_>,
     full_name: &Name<'_>,
-    owned_resources: &mut ResourceRecordManager<'static>,
+    resource_manager: &RwLock<ResourceRecordManager<'static>>,
     on_discovery: &mut Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
 ) {
-    let resources = packet
+    let resources: Vec<_> = packet
         .answers
         .into_iter()
         .chain(packet.additional_records)
         .filter(|aw| aw.name.ne(full_name) && aw.name.is_subdomain_of(service_name))
-        .map(|r| r.into_owned());
+        .map(|r| r.into_owned())
+        .collect();
 
-    if let Some(channel) = on_discovery {
-        let resources: Vec<_> = resources.collect();
-        if resources.is_empty() {
-            return;
+    if resources.is_empty() {
+        return;
+    }
+
+    let instance_information = on_discovery
+        .as_ref()
+        .and_then(|_| InstanceInformation::from_records(service_name, resources.iter()));
+
+    {
+        let mut resource_manager = resource_manager.write().await;
+        for resource in resources {
+            resource_manager.add_cached_resource(resource);
         }
+    }
 
-        let mut instance_name: Option<String> = Default::default();
-        let instance_information = InstanceInformation::from_records(
-            service_name,
-            resources.iter().inspect(|record| {
-                if instance_name.is_none() {
-                    instance_name = record
-                        .name
-                        .without(service_name)
-                        .map(|sub_domain| sub_domain.to_string());
-                }
-            }),
-        );
+    // The channel can be full, and its receiver may need the resources before it reads the next
+    // item, so the lock can't be held here
+    if let (Some(channel), Some(instance_information)) = (&on_discovery, instance_information) {
+        if channel.send(instance_information).await.is_err() {
+            *on_discovery = None
+        }
+    }
+}
 
-        if let Some(instance_information) = instance_information {
-            if channel.send(instance_information).await.is_err() {
-                *on_discovery = None
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversion_utils::socket_addr_to_srv_and_address;
+
+    #[tokio::test]
+    async fn resources_are_available_while_the_channel_is_full() {
+        let service_name = Name::new_unchecked("_srv._tcp.local");
+        let instance_name = Name::new_unchecked("other._srv._tcp.local");
+        let resource_manager = Arc::new(RwLock::new(ResourceRecordManager::new()));
+
+        let (tx, mut rx) = channel(1);
+        tx.send(InstanceInformation::new("first".into()))
+            .await
+            .unwrap();
+
+        let mut packet = Packet::new_reply(1);
+        let (srv, address) =
+            socket_addr_to_srv_and_address(&instance_name, "127.0.0.1:8080".parse().unwrap(), 60);
+        packet.answers.push(srv);
+        packet.answers.push(address);
+
+        let task = tokio::spawn({
+            let resource_manager = resource_manager.clone();
+            async move {
+                let full_name = Name::new_unchecked("own._srv._tcp.local");
+                add_response_to_resources(
+                    packet,
+                    &service_name,
+                    &full_name,
+                    &resource_manager,
+                    &mut Some(tx),
+                )
+                .await
             }
-        }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
-        for resource in resources {
-            owned_resources.add_cached_resource(resource);
-        }
-    } else {
-        for resource in resources {
-            owned_resources.add_cached_resource(resource);
-        }
+        assert!(!task.is_finished());
+        let known = tokio::time::timeout(Duration::from_secs(1), resource_manager.read())
+            .await
+            .expect("The resources are locked while the channel is full")
+            .get_domain_resources(&instance_name, DomainResourceFilter::cached())
+            .flatten()
+            .count();
+        assert_eq!(2, known);
+
+        rx.recv().await.unwrap();
+        let info = rx.recv().await.unwrap();
+        assert_eq!("other", info.unescaped_instance_name());
+        task.await.unwrap();
     }
 }
