@@ -205,7 +205,7 @@ impl ServiceDiscoveryExecutor {
                                 Err(err) => log::error!("Failed to advertise service {err}"),
                                 Ok(()) => {
                                     if cache_flush {
-                                        self.resource_manager.write().await.remove_domain_resources(&self.instance_name);
+                                        self.resource_manager.write().await.clear_authoritative();
                                     }
                                     if let Some(notify) = notify {
                                         let _ = notify.send(());

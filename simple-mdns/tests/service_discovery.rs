@@ -1,7 +1,11 @@
 #![cfg(feature = "sync")]
 #![cfg(not(target_os = "macos"))]
 
-use simple_mdns::{sync_discovery::ServiceDiscovery, InstanceInformation};
+use simple_dns::{Name, Packet, Question, CLASS, TYPE};
+use simple_mdns::{
+    sync_discovery::{OneShotMdnsResolver, ServiceDiscovery},
+    InstanceInformation,
+};
 use std::{collections::HashMap, error::Error, net::SocketAddr, time::Duration};
 
 fn init_log() {
@@ -285,5 +289,36 @@ fn service_discovery_can_find_services_ipv6() -> Result<(), Box<dyn Error>> {
         &("[fe80::26fc:f50f:6755:7d68]:8080".parse::<SocketAddr>()?),
         &from_c["b"]
     );
+    Ok(())
+}
+
+#[test]
+fn removed_service_is_not_in_replies() -> Result<(), Box<dyn Error>> {
+    init_log();
+
+    let mut service_discovery = ServiceDiscovery::new(
+        InstanceInformation::new("a".to_string()).with_socket_address("192.168.1.2:8080".parse()?),
+        "_gone._tcp.local",
+        60,
+    )?;
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut resolver = OneShotMdnsResolver::new()?;
+    resolver.set_query_timeout(Duration::from_millis(500));
+    let query = || {
+        let mut packet = Packet::new_query(7);
+        packet.questions.push(Question::new(
+            Name::new_unchecked("_gone._tcp.local"),
+            TYPE::PTR.into(),
+            CLASS::IN.into(),
+            false,
+        ));
+        packet
+    };
+    assert!(resolver.query_packet(query())?.is_some());
+
+    service_discovery.remove_service_from_discovery();
+    assert!(resolver.query_packet(query())?.is_none());
+
     Ok(())
 }
