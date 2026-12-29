@@ -57,3 +57,28 @@ async fn responder_shuts_down_on_signal() {
         "responder should not reply after shutdown"
     );
 }
+
+#[tokio::test]
+async fn shutdown_signal_is_not_polled_after_completion() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::task::Poll;
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let polls_in_signal = polls.clone();
+    // Ready on the first poll. Later polls are only counted, so a failure can't block the runtime
+    let signal = std::future::poll_fn(move |_| {
+        if polls_in_signal.fetch_add(1, Ordering::SeqCst) == 0 {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    });
+
+    let _responder = SimpleMdnsResponder::new_with_scope(10, NetworkScope::V4, Some(signal));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert_eq!(1, polls.load(Ordering::SeqCst));
+}
