@@ -3,7 +3,7 @@
 
 use crate::{
     bytes_buffer::BytesBuffer, CharacterString, Name, ParsingOptions, Wire, WireParse, WireWrite,
-    WireWriter, WritingOptions,
+    WireWriter, WritingOptions, CLASS,
 };
 
 use core::fmt::Debug;
@@ -177,6 +177,24 @@ fn has_unknown_format(data: &BytesBuffer, rdatatype: TYPE) -> bool {
         TYPE::LOC => first != 0,
         _ => false,
     }
+}
+
+/// Returns true if record data of zero length is a value of the type, instead of the absence of
+/// data which updates use, see [RFC 2136](https://www.rfc-editor.org/rfc/rfc2136#section-2.5)
+///
+/// `data` must be at the class of the record
+fn is_empty_value(data: &BytesBuffer, rdatatype: TYPE, options: &ParsingOptions) -> bool {
+    // An APL list can have no items. The type is only defined for the class IN, the classes ANY
+    // and NONE mean that there is no data
+    let Ok(mut class) = data.peek_u16_in(0) else {
+        return false;
+    };
+    // The top bit is the cache-flush bit of mDNS
+    if options.mdns {
+        class &= 0x7fff;
+    }
+
+    rdatatype == TYPE::APL && CLASS::from(class) == CLASS::IN
 }
 
 pub(crate) trait RR {

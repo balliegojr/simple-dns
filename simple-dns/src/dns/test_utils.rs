@@ -1,10 +1,11 @@
 //! Helpers to write messages by hand, as described in the RFCs
-#[cfg(feature = "std")]
-use crate::{dns::Plain, rdata::RData, ResourceRecord, WireParse, WireWrite};
 use crate::{
+    dns::Plain,
     lib::{vec, Vec},
-    Packet,
+    Packet, WireWrite,
 };
+#[cfg(feature = "std")]
+use crate::{rdata::RData, ResourceRecord, WireParse};
 
 pub const ROOT: &[u8] = &[0];
 
@@ -42,6 +43,14 @@ pub fn assert_round_trip(bytes: &[u8]) {
 
 pub fn assert_rejected(bytes: &[u8]) {
     assert!(Packet::parse(bytes).is_err(), "{bytes:?} was accepted");
+}
+
+/// Checks that writing the rdata fails
+pub fn assert_not_written<'a, T: WireWrite<'a>>(rdata: &'a T) {
+    let mut written = Vec::new();
+    assert!(rdata
+        .write_to(&mut Plain(&mut written), &Default::default())
+        .is_err());
 }
 
 /// Parses the record in `samples/zonefile`, and checks that it is written back as it was

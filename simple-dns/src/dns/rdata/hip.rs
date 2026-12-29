@@ -14,9 +14,9 @@ use crate::{ParsingOptions, WritingOptions};
 pub struct HIP<'a> {
     /// Algorithm of the public key
     pub algorithm: u8,
-    /// Host identity tag
+    /// Host identity tag, can't be empty
     pub hit: Cow<'a, [u8]>,
-    /// Host identity public key
+    /// Host identity public key, can't be empty
     pub public_key: Cow<'a, [u8]>,
     /// Rendezvous servers, in order of preference
     pub rendezvous_servers: Vec<Name<'a>>,
@@ -31,6 +31,9 @@ impl<'a> WireParse<'a> for HIP<'a> {
         let hit_length = data.get_u8()? as usize;
         let algorithm = data.get_u8()?;
         let key_length = data.get_u16()? as usize;
+        if hit_length == 0 || key_length == 0 {
+            return Err(crate::SimpleDnsError::InvalidDnsPacket);
+        }
         let hit = Cow::Borrowed(data.get_slice(hit_length)?);
         let public_key = Cow::Borrowed(data.get_slice(key_length)?);
 
@@ -58,6 +61,10 @@ impl<'a> WireWrite<'a> for HIP<'a> {
             .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
         let key_length = u16::try_from(self.public_key.len())
             .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
+
+        if hit_length == 0 || key_length == 0 {
+            return Err(crate::SimpleDnsError::AttemptedInvalidOperation);
+        }
 
         out.write_all(&[hit_length, self.algorithm])?;
         out.write_all(&key_length.to_be_bytes())?;
@@ -128,6 +135,25 @@ mod tests {
 
         // Truncated key
         assert_rejected(&answer(55, &[2, 2, 0, 1, 0, 0]));
+        // Empty HIT
+        assert_rejected(&answer(55, &[0, 2, 0, 1, 1]));
+        // Empty key
+        assert_rejected(&answer(55, &[1, 2, 0, 0, 1]));
+    }
+
+    #[test]
+    fn invalid_hip_is_not_written() {
+        use super::*;
+        use crate::dns::test_utils::assert_not_written;
+
+        for (hit, public_key) in [("", "key"), ("hit", "")] {
+            assert_not_written(&HIP {
+                algorithm: 2,
+                hit: hit.as_bytes().into(),
+                public_key: public_key.as_bytes().into(),
+                rendezvous_servers: Default::default(),
+            });
+        }
     }
 
     #[test]

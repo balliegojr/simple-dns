@@ -8,6 +8,9 @@ use crate::{ParsingOptions, WritingOptions};
 use super::RR;
 
 /// Address prefix list, [RFC 3123](https://www.rfc-editor.org/rfc/rfc3123)
+///
+/// The list can be empty. Empty data of a class other than IN is parsed as
+/// [`RData::Empty`](super::RData::Empty)
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub struct APL<'a> {
     /// The items of the list, in the order they appear
@@ -27,6 +30,16 @@ pub struct APLItem<'a> {
     pub address: Cow<'a, [u8]>,
 }
 
+/// Returns `true` if the prefix and the address fit in the address family
+fn fits_family(address_family: u16, prefix: u8, address: &[u8]) -> bool {
+    let (max_prefix, max_length) = match address_family {
+        1 => (32, 4),
+        2 => (128, 16),
+        _ => (u8::MAX, 127),
+    };
+    prefix <= max_prefix && address.len() <= max_length
+}
+
 impl RR for APL<'_> {
     const TYPE_CODE: u16 = 42;
 }
@@ -40,12 +53,7 @@ impl<'a> WireParse<'a> for APL<'a> {
             let length = data.get_u8()?;
             let address = data.get_slice((length & 0x7f) as usize)?;
 
-            let (max_prefix, max_length) = match address_family {
-                1 => (32, 4),
-                2 => (128, 16),
-                _ => (u8::MAX, 127),
-            };
-            if prefix > max_prefix || address.len() > max_length {
+            if !fits_family(address_family, prefix, address) {
                 return Err(crate::SimpleDnsError::InvalidDnsPacket);
             }
 
@@ -68,10 +76,11 @@ impl<'a> WireWrite<'a> for APL<'a> {
         _options: &WritingOptions,
     ) -> crate::Result<()> {
         for item in &self.items {
-            let length = u8::try_from(item.address.len())
-                .ok()
-                .filter(|len| *len <= 0x7f)
-                .ok_or(crate::SimpleDnsError::AttemptedInvalidOperation)?;
+            if !fits_family(item.address_family, item.prefix, &item.address) {
+                return Err(crate::SimpleDnsError::AttemptedInvalidOperation);
+            }
+            // At most 127, checked above
+            let length = item.address.len() as u8;
 
             out.write_all(&item.address_family.to_be_bytes())?;
             out.write_all(&[item.prefix, u8::from(item.negation) << 7 | length])?;
@@ -137,6 +146,58 @@ mod tests {
         assert_rejected(&answer(42, &[0, 1, 33, 1, 10]));
         // Address too long
         assert_rejected(&answer(42, &[0, 1, 32, 5, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
+    fn invalid_apl_is_not_written() {
+        use super::*;
+        use crate::dns::test_utils::assert_not_written;
+
+        for (address_family, prefix, length) in [(1, 33, 1), (1, 32, 5), (2, 129, 1), (3, 0, 128)] {
+            assert_not_written(&APL {
+                items: crate::lib::vec![APLItem {
+                    address_family,
+                    prefix,
+                    negation: false,
+                    address: crate::lib::vec![1; length].into(),
+                }],
+            });
+        }
+    }
+
+    #[test]
+    fn empty_apl_is_parsed() {
+        use crate::{
+            dns::test_utils::{answer, assert_round_trip},
+            rdata::RData,
+            Packet,
+        };
+
+        let bytes = answer(42, &[]);
+        assert_round_trip(&bytes);
+
+        let packet = Packet::parse(&bytes).unwrap();
+        assert!(matches!(&packet.answers[0].rdata, RData::APL(apl) if apl.items.is_empty()));
+    }
+
+    #[test]
+    fn empty_rdata_of_an_update_is_not_an_apl() {
+        use crate::{rdata::RData, Packet, ResourceRecord, CLASS, TYPE};
+
+        // RFC 2136, classes ANY and NONE are used with empty rdata to refer to RRsets
+        for class in [CLASS::NONE, CLASS::from(255)] {
+            let mut packet = Packet::new_query(1);
+            packet.answers.push(ResourceRecord::new(
+                crate::Name::new_unchecked("example.com"),
+                class,
+                0,
+                RData::Empty(TYPE::APL),
+            ));
+
+            let bytes = packet.build_bytes_vec().unwrap();
+            let parsed = Packet::parse(&bytes).unwrap();
+            assert_eq!(RData::Empty(TYPE::APL), parsed.answers[0].rdata);
+        }
     }
 
     #[test]
