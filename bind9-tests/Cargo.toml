@@ -5,8 +5,8 @@ edition = "2021"
 publish = false
 
 [build-dependencies]
-bindgen = "0.72.1"
+bindgen = "0.73.2"
 
 [dependencies]
 simple-dns = { path = "../simple-dns" }
-base64 = "0.22.1"
+base64 = "0.23.1"
