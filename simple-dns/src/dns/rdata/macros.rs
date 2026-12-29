@@ -99,8 +99,9 @@ macro_rules! rdata_enum {
                     return Ok(RData::OPT(opt));
                 }
 
+                let empty_is_value = is_empty_value(data, rdatatype, options);
                 data.advance(8)?;
-                if rdatalen == 0 {
+                if rdatalen == 0 && !empty_is_value {
                     return Ok(RData::Empty(rdatatype));
                 }
 

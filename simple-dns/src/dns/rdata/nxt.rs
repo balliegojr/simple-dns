@@ -15,6 +15,14 @@ pub struct NXT<'a> {
     pub type_bit_map: Cow<'a, [u8]>,
 }
 
+/// A set first bit announces another format, which was never defined. Without it, the map covers
+/// at most the types up to 127
+fn is_valid_bit_map(type_bit_map: &[u8]) -> bool {
+    type_bit_map
+        .first()
+        .is_some_and(|first| first & 0x80 != 0 || type_bit_map.len() <= 16)
+}
+
 impl RR for NXT<'_> {
     const TYPE_CODE: u16 = 30;
 }
@@ -24,11 +32,7 @@ impl<'a> WireParse<'a> for NXT<'a> {
         let next_name = Name::parse(data, options)?;
         let type_bit_map = data.get_remaining();
 
-        // A set first bit announces another format, which was never defined
-        let valid = type_bit_map
-            .first()
-            .is_some_and(|first| first & 0x80 != 0 || type_bit_map.len() <= 16);
-        if !valid {
+        if !is_valid_bit_map(type_bit_map) {
             return Err(crate::SimpleDnsError::InvalidDnsPacket);
         }
 
@@ -45,6 +49,10 @@ impl<'a> WireWrite<'a> for NXT<'a> {
         out: &mut W,
         options: &WritingOptions,
     ) -> crate::Result<()> {
+        if !is_valid_bit_map(&self.type_bit_map) {
+            return Err(crate::SimpleDnsError::AttemptedInvalidOperation);
+        }
+
         self.next_name
             .write_to(out, &options.disable_compression())?;
         out.write_all(&self.type_bit_map)
@@ -90,6 +98,19 @@ mod tests {
 
         // Missing bit map
         assert_rejected(&answer(30, &[0]));
+    }
+
+    #[test]
+    fn invalid_nxt_is_not_written() {
+        use super::*;
+        use crate::{dns::test_utils::assert_not_written, Name};
+
+        for type_bit_map in [crate::lib::vec![], crate::lib::vec![0; 17]] {
+            assert_not_written(&NXT {
+                next_name: Name::new_unchecked("example.com"),
+                type_bit_map: type_bit_map.into(),
+            });
+        }
     }
 
     #[test]

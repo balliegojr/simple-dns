@@ -44,6 +44,10 @@ impl<'a> WireWrite<'a> for URI<'a> {
         out: &mut W,
         _options: &WritingOptions,
     ) -> crate::Result<()> {
+        if self.target.is_empty() {
+            return Err(crate::SimpleDnsError::AttemptedInvalidOperation);
+        }
+
         out.write_all(&self.priority.to_be_bytes())?;
         out.write_all(&self.weight.to_be_bytes())?;
         out.write_all(&self.target)
@@ -91,5 +95,17 @@ mod tests {
         assert_rejected(&answer(256, &[0, 1, 0]));
         // Empty target
         assert_rejected(&answer(256, &[0, 1, 0, 1]));
+    }
+
+    #[test]
+    fn empty_target_is_not_written() {
+        use super::*;
+        use crate::dns::test_utils::assert_not_written;
+
+        assert_not_written(&URI {
+            priority: 1,
+            weight: 1,
+            target: b"".to_vec().into(),
+        });
     }
 }
