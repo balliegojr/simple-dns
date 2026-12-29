@@ -225,12 +225,11 @@ impl ServiceDiscoveryExecutor {
     async fn refresh_known_instances(&self) -> std::io::Result<Instant> {
         log::info!("Refreshing known services");
         let now = Instant::now();
-        let next_expiration = self
-            .resource_manager
-            .read()
-            .await
-            .get_next_refresh()
-            .map(Instant::from_std);
+        let next_expiration = {
+            let mut resource_manager = self.resource_manager.write().await;
+            resource_manager.remove_expired();
+            resource_manager.get_next_refresh().map(Instant::from_std)
+        };
 
         log::trace!("next expiration: {:?}", next_expiration);
         if let Some(expiration) = next_expiration {

@@ -97,6 +97,27 @@ impl<'a> ResourceRecordManager<'a> {
         self.cached = Default::default();
     }
 
+    pub fn remove_expired(&mut self) {
+        let expired: Vec<_> = self
+            .cached
+            .iter()
+            .filter(|(_, resources)| resources.values().any(ExpirationInfo::is_expired))
+            .map(|(key, _)| key.clone())
+            .collect();
+
+        for key in expired {
+            let Some(resources) = self.cached.get_mut(&key) else {
+                continue;
+            };
+            resources.retain(|_, exp_info| !exp_info.is_expired());
+
+            // The keys of authoritative resources must stay, see `add_authoritative_resource`
+            if resources.is_empty() && self.authoritative.get(&key).is_none() {
+                self.cached.remove(&key);
+            }
+        }
+    }
+
     pub fn get_next_refresh(&self) -> Option<Instant> {
         self.cached
             .iter()
@@ -446,6 +467,48 @@ mod tests {
             DomainResourceFilter::authoritative(false)
         )
         .is_empty());
+    }
+
+    #[test]
+    pub fn test_remove_expired() {
+        let record = |name: &'static str, ttl| {
+            ResourceRecord::new(
+                Name::new_unchecked(name),
+                simple_dns::CLASS::IN,
+                ttl,
+                RData::A(A::from(Ipv4Addr::LOCALHOST)),
+            )
+        };
+        let mut resources = ResourceRecordManager::new();
+        resources.add_authoritative_resource(record("_srv._tcp.local", 60));
+        resources.add_cached_resource(record("_srv._tcp.local", 0));
+        resources.add_cached_resource(record("a._srv._tcp.local", 0));
+        resources.add_cached_resource(record("b._srv._tcp.local", 60));
+        std::thread::sleep(Duration::from_millis(1));
+
+        // An expired record asks for a refresh until it is removed
+        assert!(resources.get_next_refresh().is_some());
+        resources.remove_expired();
+        assert!(resources.get_next_refresh().is_none());
+
+        assert!(resources
+            .cached
+            .get(&get_key(&Name::new_unchecked("a._srv._tcp.local")))
+            .is_none());
+        assert_eq!(
+            1,
+            resources.cached.values().map(HashMap::len).sum::<usize>()
+        );
+        // The remaining record can still be found from the service name
+        assert_eq!(
+            1,
+            resources
+                .get_domain_resources(
+                    &Name::new_unchecked("_srv._tcp.local"),
+                    DomainResourceFilter::cached()
+                )
+                .count()
+        );
     }
 
     #[test]

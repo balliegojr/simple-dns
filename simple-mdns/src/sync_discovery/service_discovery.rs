@@ -144,7 +144,11 @@ impl ServiceDiscovery {
         std::thread::spawn(move || loop {
             log::info!("Refreshing known services");
             let now = Instant::now();
-            let next_expiration = resource_manager.read().unwrap().get_next_refresh();
+            let next_expiration = {
+                let mut resource_manager = resource_manager.write().unwrap();
+                resource_manager.remove_expired();
+                resource_manager.get_next_refresh()
+            };
 
             log::trace!("next expiration: {:?}", next_expiration);
             match next_expiration {
