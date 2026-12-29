@@ -69,6 +69,11 @@ assert!(Packet::parse_with(&bytes, ParsingOptions::default().mdns()).is_ok());
 EDNS is supported by Packet [opt](Packet::opt) and [opt_mut](Packet::opt_mut) functions, when working with ENDS packets, 
 you **SHOULD NOT** add **OPT Resource Records** directly to the **Additional Records** sections unless you know exactly what you are doing.  
 
+## DNS Stateful Operations
+
+DSO ([RFC 8490](https://tools.ietf.org/html/rfc8490)) messages can be parsed and written, see the
+[dso] module.
+
 ## Feature Flags
 
 - `[std]`: Enables rust std

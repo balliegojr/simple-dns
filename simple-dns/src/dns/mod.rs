@@ -15,6 +15,7 @@ pub use packet::Packet;
 mod header;
 use header::Header;
 
+pub mod dso;
 pub mod header_buffer;
 
 mod wire;
@@ -227,6 +228,8 @@ pub enum OPCODE {
     Notify,
     /// Update query [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
     Update,
+    /// DNS Stateful Operations, [RFC 8490](https://tools.ietf.org/html/rfc8490), see [dso]
+    DSO,
     /// An opcode without a variant of its own, keeps the value found in the packet
     Unknown(u16),
 }
@@ -239,6 +242,7 @@ impl From<u16> for OPCODE {
             2 => OPCODE::ServerStatusRequest,
             4 => OPCODE::Notify,
             5 => OPCODE::Update,
+            6 => OPCODE::DSO,
             v => OPCODE::Unknown(v),
         }
     }
@@ -252,6 +256,7 @@ impl From<OPCODE> for u16 {
             OPCODE::ServerStatusRequest => 2,
             OPCODE::Notify => 4,
             OPCODE::Update => 5,
+            OPCODE::DSO => 6,
             OPCODE::Unknown(v) => v,
         }
     }
@@ -292,9 +297,36 @@ pub enum RCODE {
     /// A name used in the Prerequisite or Update Section is not within the zone denoted by the Zone Section.
     /// [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136)
     NOTZONE,
+    /// The DSO-TYPE of the primary TLV is not implemented.
+    /// [RFC 8490](https://tools.ietf.org/html/rfc8490)
+    DSOTYPENI,
     /// EDNS Version not supported by the responder
     /// [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)
+    ///
+    /// The same value is BADSIG, a TSIG signature failure, in the error field of a
+    /// [TSIG](rdata::TSIG) record, [RFC 8945](https://tools.ietf.org/html/rfc8945)
     BADVERS,
+    /// Key not recognized.
+    /// [RFC 8945](https://tools.ietf.org/html/rfc8945)
+    BADKEY,
+    /// Signature out of time window.
+    /// [RFC 8945](https://tools.ietf.org/html/rfc8945)
+    BADTIME,
+    /// Bad TKEY mode.
+    /// [RFC 2930](https://tools.ietf.org/html/rfc2930)
+    BADMODE,
+    /// Duplicate key name.
+    /// [RFC 2930](https://tools.ietf.org/html/rfc2930)
+    BADNAME,
+    /// Algorithm not supported.
+    /// [RFC 2930](https://tools.ietf.org/html/rfc2930)
+    BADALG,
+    /// Bad truncation.
+    /// [RFC 8945](https://tools.ietf.org/html/rfc8945)
+    BADTRUNC,
+    /// Bad or missing server cookie.
+    /// [RFC 7873](https://tools.ietf.org/html/rfc7873)
+    BADCOOKIE,
 
     /// A response code without a variant of its own, keeps the value found in the packet
     Unknown(u16),
@@ -315,7 +347,15 @@ impl From<u16> for RCODE {
             8 => NXRRSET,
             9 => NOTAUTH,
             10 => NOTZONE,
+            11 => DSOTYPENI,
             16 => BADVERS,
+            17 => BADKEY,
+            18 => BADTIME,
+            19 => BADMODE,
+            20 => BADNAME,
+            21 => BADALG,
+            22 => BADTRUNC,
+            23 => BADCOOKIE,
             v => Unknown(v),
         }
     }
@@ -336,8 +376,40 @@ impl From<RCODE> for u16 {
             NXRRSET => 8,
             NOTAUTH => 9,
             NOTZONE => 10,
+            DSOTYPENI => 11,
             BADVERS => 16,
+            BADKEY => 17,
+            BADTIME => 18,
+            BADMODE => 19,
+            BADNAME => 20,
+            BADALG => 21,
+            BADTRUNC => 22,
+            BADCOOKIE => 23,
             Unknown(v) => v,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opcodes_and_rcodes_keep_their_value() {
+        for value in 0..=u16::MAX {
+            assert_eq!(value, u16::from(OPCODE::from(value)));
+            assert_eq!(value, u16::from(RCODE::from(value)));
+        }
+    }
+
+    // https://www.iana.org/assignments/dns-parameters
+    #[test]
+    fn assigned_codes_have_a_variant() {
+        for value in [0, 1, 2, 4, 5, 6] {
+            assert_ne!(OPCODE::Unknown(value), OPCODE::from(value));
+        }
+        for value in (0..=11).chain(16..=23) {
+            assert_ne!(RCODE::Unknown(value), RCODE::from(value));
         }
     }
 }

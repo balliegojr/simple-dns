@@ -1,6 +1,14 @@
 # Unreleased
 
+### Added
+- DNS Stateful Operations (RFC 8490): `OPCODE::DSO`, the `dso` module and `Packet::dso_tlvs`
+
 ### Breaking
+- `OPCODE` has a new variant, `DSO`, and `RCODE` has new variants for DSOTYPENI (11) and for
+  BADKEY to BADCOOKIE (17 to 23). These values were `Unknown` before
+- DSO messages with a non zero section count or a truncated TLV fail to parse, and their reserved
+  flags are ignored
+- `ResourceRecord::match_qtype` returns false for `QTYPE::AXFR`, as it does for `QTYPE::IXFR`
 - `CLASS` has a new variant, `Unknown(u16)`, and can no longer be cast with `as`, use `u16::from`
   instead. `CLASS` is built with `From<u16>`, and `SimpleDnsError::InvalidClass` was removed
 - Without mDNS, a set cache-flush or unicast-response bit is now part of an unknown class

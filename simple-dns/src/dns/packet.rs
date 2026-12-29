@@ -1,4 +1,4 @@
-use super::{Compressed, Plain, WireWriter};
+use super::{dso, Compressed, Plain, WireWriter};
 use super::{Header, PacketFlag, Question, ResourceRecord, WireParse, WireWrite, OPCODE};
 use crate::{
     bytes_buffer::BytesBuffer,
@@ -24,6 +24,10 @@ pub struct Packet<'a> {
     /// Aditional records section.  
     /// DO NOT use this field to add OPT record, use [`Packet::opt_mut`] instead
     pub additional_records: Vec<ResourceRecord<'a>>,
+    /// TLVs of a DNS Stateful Operations message, the first one is the primary TLV.  
+    /// Only written for packets with [OPCODE::DSO], for which the other sections and the OPT
+    /// record are not written, see [dso]
+    pub dso_tlvs: Vec<dso::Tlv<'a>>,
 }
 
 impl<'a> Packet<'a> {
@@ -35,6 +39,7 @@ impl<'a> Packet<'a> {
             answers: Vec::new(),
             name_servers: Vec::new(),
             additional_records: Vec::new(),
+            dso_tlvs: Vec::new(),
         }
     }
 
@@ -46,6 +51,7 @@ impl<'a> Packet<'a> {
             answers: Vec::new(),
             name_servers: Vec::new(),
             additional_records: Vec::new(),
+            dso_tlvs: Vec::new(),
         }
     }
 
@@ -151,6 +157,10 @@ impl<'a> Packet<'a> {
         let mut data = BytesBuffer::new(data);
         let mut header = Header::parse(&mut data, options)?;
 
+        if header.opcode == OPCODE::DSO {
+            return Self::parse_dso(data, header);
+        }
+
         // RFC 9619, mDNS allows several questions
         if !options.mdns && header.opcode == OPCODE::StandardQuery && header.questions > 1 {
             return Err(crate::SimpleDnsError::TooManyQuestions);
@@ -188,6 +198,32 @@ impl<'a> Packet<'a> {
             answers,
             name_servers,
             additional_records,
+            dso_tlvs: Default::default(),
+        })
+    }
+
+    fn parse_dso(mut data: BytesBuffer<'a>, header: Header<'a>) -> crate::Result<Self> {
+        if header.questions != 0
+            || header.answers != 0
+            || header.name_servers != 0
+            || header.additional_records != 0
+        {
+            return Err(crate::SimpleDnsError::InvalidDnsPacket);
+        }
+
+        // RFC 8490 section 5.4: the counts are zero and the TLVs take the rest of the message
+        let mut dso_tlvs = Vec::new();
+        while data.has_remaining() {
+            dso_tlvs.push(dso::Tlv::parse(&mut data)?);
+        }
+
+        Ok(Self {
+            header,
+            questions: Default::default(),
+            answers: Default::default(),
+            name_servers: Default::default(),
+            additional_records: Default::default(),
+            dso_tlvs,
         })
     }
 
@@ -277,8 +313,8 @@ impl<'a> Packet<'a> {
         options: &WritingOptions,
     ) -> crate::Result<()> {
         // Without an OPT record there are only the 4 bits of the header for the RCODE, and 12
-        // bits with one
-        let max_rcode = if self.header.opt.is_some() {
+        // bits with one. A DSO message never has an OPT record
+        let max_rcode = if self.header.opt.is_some() && self.header.opcode != OPCODE::DSO {
             0x0FFF
         } else {
             0x000F
@@ -293,6 +329,17 @@ impl<'a> Packet<'a> {
         }
 
         self.write_header(out, options)?;
+
+        // Only the TLVs of a DSO message are written, its other sections and OPT are ignored.
+        // The TLVs are ignored in any other message
+        if self.header.opcode == OPCODE::DSO {
+            for tlv in &self.dso_tlvs {
+                tlv.write_to(out)?;
+            }
+
+            out.flush()?;
+            return Ok(());
+        }
 
         for e in &self.questions {
             e.write_to(out, options)?;
@@ -321,6 +368,11 @@ impl<'a> Packet<'a> {
         let count = |len: usize| {
             u16::try_from(len).map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)
         };
+
+        // RFC 8490 section 5.4, the counts of a DSO message are zero
+        if self.header.opcode == OPCODE::DSO {
+            return self.header.write_to(out, 0, 0, 0, 0, options);
+        }
 
         self.header.write_to(
             out,
