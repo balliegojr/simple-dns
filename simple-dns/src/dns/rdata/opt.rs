@@ -2,12 +2,13 @@ use crate::{
     bytes_buffer::BytesBuffer,
     dns::{header::Header, Wire, WireParse, WireWrite, WireWriter},
     lib::Cow,
+    lib::TryFrom,
     lib::Vec,
     RCODE,
 };
 use crate::{ParsingOptions, WritingOptions};
 
-use super::RR;
+use super::{EDNSOption, RR};
 
 pub mod masks {
     pub const RCODE_MASK: u32 = 0b1111_1111_0000_0000_0000_0000_0000_0000;
@@ -106,6 +107,21 @@ impl<'a> Wire<'a> for OPT<'a> {
     }
 }
 
+impl<'a> OPT<'a> {
+    /// Decodes each of the [opt_codes](Self::opt_codes). An option with invalid data gives an
+    /// error, without preventing the others from being read
+    pub fn options(&self) -> impl Iterator<Item = crate::Result<EDNSOption<'a>>> + '_ {
+        self.opt_codes
+            .iter()
+            .map(|option| EDNSOption::try_from(option.clone()))
+    }
+
+    /// Appends an option to [opt_codes](Self::opt_codes)
+    pub fn add_option(&mut self, option: EDNSOption<'a>) {
+        self.opt_codes.push(option.into());
+    }
+}
+
 impl OPT<'_> {
     pub(crate) fn extract_rcode_from_ttl(ttl: u32, header: &Header) -> RCODE {
         let mut rcode = ((ttl & masks::RCODE_MASK) >> masks::RCODE_MASK.trailing_zeros()) << 4;
@@ -150,7 +166,6 @@ impl OPT<'_> {
 /// Represents the variable part of an OPT rr
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub struct OPTCode<'a> {
-    // TODO: include an OPT_CODE enum???
     /// Assigned by the Expert Review process as defined by the DNSEXT working group and the IESG.
     pub code: u16,
     /// Varies per OPTION-CODE.  MUST be treated as a bit field.

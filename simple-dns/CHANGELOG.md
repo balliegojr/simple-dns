@@ -64,6 +64,10 @@
   NSEC3PARAM, NXT, OPENPGPKEY, PX, RESINFO, SIG, SMIMEA, SPF, SSHFP, TKEY, TLSA, TSIG and URI
   record types
 - `OPT::flags`, `OPT::dnssec_ok` and `OPT::set_dnssec_ok`
+- `rdata::EDNSOption`, typed EDNS options: NSID (RFC 5001), client subnet (RFC 7871), cookie
+  (RFC 7873), TCP keepalive (RFC 7828), padding (RFC 7830), extended errors (RFC 8914) and report
+  channel (RFC 9567)
+- `OPT::options` and `OPT::add_option`
 - `SimpleDnsError::NameDecodeLimitExceeded`
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
   without a copy and without the UTF-8 conversion of `Display`
