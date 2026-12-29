@@ -185,4 +185,24 @@ mod tests {
         };
         assert_name_is_not_compressed(&rdata, &name);
     }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn parse_sig_sample() {
+        use crate::Name;
+        use crate::{dns::test_utils::sample_rdata, rdata::RData};
+
+        let RData::SIG(rdata) = sample_rdata("SIG") else {
+            unreachable!()
+        };
+        assert_eq!(2143, rdata.key_tag);
+        assert_eq!(Name::new_unchecked("foo.nil"), rdata.signer_name);
+    }
+
+    #[test]
+    fn truncated_sig_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(24, &[0; 17]));
+    }
 }

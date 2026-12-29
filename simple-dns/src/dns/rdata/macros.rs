@@ -72,6 +72,7 @@ macro_rules! rdata_enum {
         /// Represents the RData of each [`TYPE`]
         #[derive(Debug, Eq, PartialEq, Hash, Clone)]
         #[allow(missing_docs)]
+        #[non_exhaustive]
         pub enum RData<'a> {
             $(
                 $i($i$(<$x>)?),

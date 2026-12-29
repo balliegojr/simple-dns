@@ -13,14 +13,17 @@ macro_rules! check_bind9 {
         check_bind9!($ty, $rdata, $text, $text);
     };
     ($ty:ident, $rdata:expr, $text:expr, $text_comp:expr) => {
+        check_bind9!($ty, $rdata, $text, $text_comp, u16::from(CLASS::IN));
+    };
+    ($ty:ident, $rdata:expr, $text:expr, $text_comp:expr, $class:expr) => {
         let type_code = simple_dns::testing::type_code::<$ty>();
-        let bytes = crate::text_to_wire($text, u16::from(CLASS::IN), type_code);
+        let bytes = crate::text_to_wire($text, $class, type_code);
         let parsed = simple_dns::testing::parse::<$ty>(&bytes);
         assert_eq!($rdata, parsed, "parsed data differ");
 
         let parsed_bytes = simple_dns::testing::get_bytes(&parsed);
 
-        let text_rpr = crate::wire_to_text(&parsed_bytes, u16::from(CLASS::IN), type_code);
+        let text_rpr = crate::wire_to_text(&parsed_bytes, $class, type_code);
         assert_eq!(*$text_comp, text_rpr, "text representation differ");
     };
 }
@@ -462,4 +465,406 @@ fn https_bind9_compatible() {
         .into();
 
     check_bind9!(HTTPS, rdata, text);
+}
+
+fn hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn base64(text: &str) -> Cow<'static, [u8]> {
+    BASE64_STANDARD.decode(text).unwrap().into()
+}
+
+fn type_bit_maps(bitmap: &'static [u8]) -> Vec<NsecTypeBitMap<'static>> {
+    vec![NsecTypeBitMap {
+        window_block: 0,
+        bitmap: bitmap.into(),
+    }]
+}
+
+#[test]
+fn sig_bind9_compatible() {
+    let text = "NSEC 1 3 3600 20000102030405 19961211100908 2143 foo.nil. MxFcby9k/yvedMfQ";
+    let rdata: SIG = RRSIG {
+        type_covered: 47,
+        algorithm: 1,
+        labels: 3,
+        original_ttl: 3600,
+        signature_expiration: 946782245,
+        signature_inception: 850298948,
+        key_tag: 2143,
+        signer_name: Name::new_unchecked("foo.nil"),
+        signature: base64("MxFcby9k/yvedMfQ"),
+    }
+    .into();
+
+    check_bind9!(SIG, rdata, text);
+}
+
+#[test]
+fn key_bind9_compatible() {
+    let text = "0 0 253 B2V4YW1wbGUA";
+    let rdata: KEY = DNSKEY {
+        flags: 0,
+        protocol: 0,
+        algorithm: 253,
+        public_key: base64("B2V4YW1wbGUA"),
+    }
+    .into();
+
+    check_bind9!(KEY, rdata, text);
+}
+
+#[test]
+fn nxt_bind9_compatible() {
+    let text = "a.secure. A SIG NXT";
+    let rdata = NXT {
+        next_name: Name::new_unchecked("a.secure"),
+        type_bit_map: (&[0x40, 0, 0, 0x82]).into(),
+    };
+
+    check_bind9!(NXT, rdata, text);
+}
+
+#[test]
+fn tkey_bind9_compatible() {
+    let text = "gss-tsig. 1 2 3 0 3 a2V5 0";
+    let rdata = TKEY {
+        algorithm: Name::new_unchecked("gss-tsig"),
+        inception: 1,
+        expiration: 2,
+        mode: 3,
+        error: 0,
+        key: (&b"key"[..]).into(),
+        other: (&b""[..]).into(),
+    };
+
+    check_bind9!(TKEY, rdata, text, "gss-tsig. 1 2 3 NOERROR 3 a2V5 0");
+}
+
+#[test]
+fn tsig_bind9_compatible() {
+    let text = "hmac-sha256. 1737000000 300 4 bWFjIQ== 1234 NOERROR 0";
+    let rdata = TSIG {
+        algorithm: Name::new_unchecked("hmac-sha256"),
+        time_signed: 1737000000,
+        fudge: 300,
+        mac: (&b"mac!"[..]).into(),
+        original_id: 1234,
+        error: 0,
+        other: (&b""[..]).into(),
+    };
+
+    // The ANY class
+    // bind9 ends the line with a space when there is no other data
+    check_bind9!(TSIG, rdata, text, format!("{text} "), 255);
+}
+
+#[test]
+fn apl_bind9_compatible() {
+    let text = "1:192.168.32.0/21 !1:192.168.38.0/28 2:8000::/1";
+    let rdata = APL {
+        items: vec![
+            APLItem {
+                address_family: 1,
+                prefix: 21,
+                negation: false,
+                address: (&[192, 168, 32]).into(),
+            },
+            APLItem {
+                address_family: 1,
+                prefix: 28,
+                negation: true,
+                address: (&[192, 168, 38]).into(),
+            },
+            APLItem {
+                address_family: 2,
+                prefix: 1,
+                negation: false,
+                address: (&[0x80]).into(),
+            },
+        ],
+    };
+
+    check_bind9!(APL, rdata, text);
+}
+
+#[test]
+fn sshfp_bind9_compatible() {
+    let fingerprint = "A87F1B687AC0E57D2A081A2F282672334D90ED316D2B818CA9580EA384D92401";
+    let text = format!("4 2 {fingerprint}");
+    let printed = format!("4 2 {} {}", &fingerprint[..56], &fingerprint[56..]);
+    let rdata = SSHFP {
+        algorithm: 4,
+        fingerprint_type: 2,
+        fingerprint: hex(fingerprint).into(),
+    };
+
+    check_bind9!(SSHFP, rdata, &text, printed);
+}
+
+#[test]
+fn hip_bind9_compatible() {
+    let text =
+        "2 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc rvs1.example.com. rvs2.example.com.";
+    let rdata = HIP {
+        algorithm: 2,
+        hit: hex("200100107B1A74DF365639CC39F1D578").into(),
+        public_key: base64("AwEAAbdxyhNuSutc"),
+        rendezvous_servers: vec![
+            Name::new_unchecked("rvs1.example.com"),
+            Name::new_unchecked("rvs2.example.com"),
+        ],
+    };
+
+    check_bind9!(HIP, rdata, text);
+}
+
+#[test]
+fn nsec3_bind9_compatible() {
+    let text = "1 1 10 76931F AJHVGTICN6K0VDA53GCHFMT219SRRQLM A RRSIG";
+    let rdata = NSEC3 {
+        hash_algorithm: 1,
+        flags: 1,
+        iterations: 10,
+        salt: (&[0x76, 0x93, 0x1f]).into(),
+        next_hashed_owner: hex("54E3F8764CB9A80FB5451C1917DBA20A79BDEAB6").into(),
+        type_bit_maps: type_bit_maps(&[0x40, 0, 0, 0, 0, 0x02]),
+    };
+
+    check_bind9!(NSEC3, rdata, text);
+}
+
+#[test]
+fn nsec3param_bind9_compatible() {
+    let text = "1 0 12 AABBCCDD";
+    let rdata = NSEC3PARAM {
+        hash_algorithm: 1,
+        flags: 0,
+        iterations: 12,
+        salt: (&[0xaa, 0xbb, 0xcc, 0xdd]).into(),
+    };
+
+    check_bind9!(NSEC3PARAM, rdata, text);
+}
+
+const ASSOCIATION: &str = "5B30F9602297D558EB719162C225088184FAA32CA45E1ED15DE58A21D9FCE383";
+
+fn tlsa() -> TLSA<'static> {
+    TLSA {
+        cert_usage: 3,
+        selector: 0,
+        matching_type: 1,
+        data: hex(ASSOCIATION).into(),
+    }
+}
+
+#[test]
+fn tlsa_bind9_compatible() {
+    let text = format!("3 0 1 {ASSOCIATION}");
+    let printed = format!("3 0 1 {} {}", &ASSOCIATION[..56], &ASSOCIATION[56..]);
+
+    check_bind9!(TLSA, tlsa(), &text, printed);
+}
+
+#[test]
+fn smimea_bind9_compatible() {
+    let text = format!("3 0 1 {ASSOCIATION}");
+    let printed = format!("3 0 1 {} {}", &ASSOCIATION[..56], &ASSOCIATION[56..]);
+    let rdata: SMIMEA = tlsa().into();
+
+    check_bind9!(SMIMEA, rdata, &text, printed);
+}
+
+const DIGEST: &str = "4FDCE83016EDD29077621FE568F8DADDB5809B6A";
+
+fn ds() -> DS<'static> {
+    DS {
+        key_tag: 12892,
+        algorithm: 5,
+        digest_type: 1,
+        digest: hex(DIGEST).into(),
+    }
+}
+
+#[test]
+fn cds_bind9_compatible() {
+    let text = format!("12892 5 1 {DIGEST}");
+    let rdata: CDS = ds().into();
+
+    check_bind9!(CDS, rdata, &text);
+}
+
+#[test]
+fn cds_delete_bind9_compatible() {
+    let text = "0 0 0 00";
+    let rdata: CDS = DS {
+        key_tag: 0,
+        algorithm: 0,
+        digest_type: 0,
+        digest: (&[0]).into(),
+    }
+    .into();
+
+    check_bind9!(CDS, rdata, text);
+}
+
+#[test]
+fn dlv_bind9_compatible() {
+    let text = format!("12892 5 1 {DIGEST}");
+    let rdata: DLV = ds().into();
+
+    check_bind9!(DLV, rdata, &text);
+}
+
+#[test]
+fn cdnskey_bind9_compatible() {
+    let text = "512 255 1 AQMFD5raczCJHViKtLYhWGz8hMY9UGRu";
+    let rdata: CDNSKEY = DNSKEY {
+        flags: 512,
+        protocol: 255,
+        algorithm: 1,
+        public_key: base64("AQMFD5raczCJHViKtLYhWGz8hMY9UGRu"),
+    }
+    .into();
+
+    check_bind9!(CDNSKEY, rdata, text);
+}
+
+#[test]
+fn openpgpkey_bind9_compatible() {
+    let text = "AQMFD5raczCJHViKtLYhWGz8hMY9UGRu";
+    let rdata = OPENPGPKEY {
+        public_key: base64(text),
+    };
+
+    check_bind9!(OPENPGPKEY, rdata, text);
+}
+
+#[test]
+fn csync_bind9_compatible() {
+    let text = "66 3 A NS AAAA";
+    let rdata = CSYNC {
+        soa_serial: 66,
+        flags: 3,
+        type_bit_maps: type_bit_maps(&[0x60, 0, 0, 0x08]),
+    };
+
+    check_bind9!(CSYNC, rdata, text);
+}
+
+#[test]
+fn spf_bind9_compatible() {
+    let text = r#""v=spf1 -all""#;
+    let rdata: SPF = TXT::new().with_string("v=spf1 -all").unwrap().into();
+
+    check_bind9!(SPF, rdata, text);
+}
+
+#[test]
+fn resinfo_bind9_compatible() {
+    let text = r#""qnamemin" "exterr=15,16,17" "infourl=https://resolver.example.com/guide""#;
+    let rdata: RESINFO = TXT::new()
+        .with_string("qnamemin")
+        .unwrap()
+        .with_string("exterr=15,16,17")
+        .unwrap()
+        .with_string("infourl=https://resolver.example.com/guide")
+        .unwrap()
+        .into();
+
+    check_bind9!(RESINFO, rdata, text);
+}
+
+#[test]
+fn nid_bind9_compatible() {
+    let text = "10 14:4fff:ff20:ee64";
+    let rdata = NID {
+        preference: 10,
+        node_id: 0x0014_4fff_ff20_ee64,
+    };
+
+    check_bind9!(NID, rdata, text);
+}
+
+#[test]
+fn l32_bind9_compatible() {
+    let text = "10 10.1.2.0";
+    let rdata = L32 {
+        preference: 10,
+        locator: 0x0a01_0200,
+    };
+
+    check_bind9!(L32, rdata, text);
+}
+
+#[test]
+fn l64_bind9_compatible() {
+    let text = "10 2001:db8:1140:1000";
+    let rdata = L64 {
+        preference: 10,
+        locator: 0x2001_0db8_1140_1000,
+    };
+
+    check_bind9!(L64, rdata, text);
+}
+
+#[test]
+fn lp_bind9_compatible() {
+    let text = "10 l64-subnet1.example.com.";
+    let rdata = LP {
+        preference: 10,
+        fqdn: Name::new_unchecked("l64-subnet1.example.com"),
+    };
+
+    check_bind9!(LP, rdata, text);
+}
+
+#[test]
+fn uri_bind9_compatible() {
+    let text = r#"10 1 "https://www.isc.org/""#;
+    let rdata = URI {
+        priority: 10,
+        weight: 1,
+        target: (&b"https://www.isc.org/"[..]).into(),
+    };
+
+    check_bind9!(URI, rdata, text);
+}
+
+#[test]
+fn amtrelay_bind9_compatible() {
+    let cases = [
+        ("0 0 0 .", 0, false, Gateway::None),
+        (
+            "10 0 1 203.0.113.15",
+            10,
+            false,
+            Gateway::IPv4(Ipv4Addr::new(203, 0, 113, 15)),
+        ),
+        (
+            "10 1 2 2001:db8::15",
+            10,
+            true,
+            Gateway::IPv6("2001:db8::15".parse().unwrap()),
+        ),
+        (
+            "128 1 3 amtrelays.example.com.",
+            128,
+            true,
+            Gateway::Domain(Name::new_unchecked("amtrelays.example.com")),
+        ),
+    ];
+
+    for (text, precedence, discovery_optional, relay) in cases {
+        let rdata = AMTRELAY {
+            precedence,
+            discovery_optional,
+            relay,
+        };
+        check_bind9!(AMTRELAY, rdata, text);
+    }
 }

@@ -131,4 +131,43 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn parse_key_sample() {
+        use crate::{dns::test_utils::sample_rdata, rdata::RData};
+
+        let RData::KEY(rdata) = sample_rdata("KEY") else {
+            unreachable!()
+        };
+        assert_eq!(
+            (512, 255, 1),
+            (rdata.flags, rdata.protocol, rdata.algorithm)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn parse_cdnskey_sample() {
+        use crate::{dns::test_utils::sample_rdata, rdata::RData};
+
+        let RData::CDNSKEY(rdata) = sample_rdata("CDNSKEY") else {
+            unreachable!()
+        };
+        assert_eq!(512, rdata.flags);
+    }
+
+    #[test]
+    fn truncated_key_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(25, &[0; 3]));
+    }
+
+    #[test]
+    fn truncated_cdnskey_is_rejected() {
+        use crate::dns::test_utils::{answer, assert_rejected};
+
+        assert_rejected(&answer(60, &[0; 3]));
+    }
 }

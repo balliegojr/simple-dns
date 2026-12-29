@@ -14,6 +14,8 @@ pub struct ParsingOptions {
     pub mdns: bool,
     /// How many compression pointers can be followed, counted across all the names of a packet
     pub ptr_budget: usize,
+    /// Fail to parse a name which has a compression pointer
+    pub(crate) prevent_compression: bool,
 }
 
 impl Default for ParsingOptions {
@@ -21,6 +23,7 @@ impl Default for ParsingOptions {
         Self {
             mdns: false,
             ptr_budget: u32::MAX as usize,
+            prevent_compression: false,
         }
     }
 }
@@ -29,6 +32,12 @@ impl ParsingOptions {
     /// Parse the packet as multicast DNS
     pub fn mdns(mut self) -> Self {
         self.mdns = true;
+        self
+    }
+
+    /// Fail to parse a name which has a compression pointer
+    pub(crate) fn prevent_compression(mut self) -> Self {
+        self.prevent_compression = true;
         self
     }
 

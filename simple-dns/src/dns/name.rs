@@ -343,19 +343,21 @@ impl<'a> WireParse<'a> for Name<'a> {
             data: &mut BytesBuffer<'a>,
             name_len: &mut usize,
             labels: &mut Vec<Label<'a>>,
-            budget: &mut usize,
-            max_length: usize,
-            mdns: bool,
+            options: &mut ParsingOptions,
         ) -> crate::Result<Option<usize>> {
             loop {
                 match data.get_u8()? {
                     0 => break Ok(None),
                     len if len & POINTER_MASK == POINTER_MASK => {
-                        if *budget == 0 {
+                        if options.prevent_compression {
+                            return Err(crate::SimpleDnsError::InvalidDnsPacket);
+                        }
+
+                        if options.ptr_budget == 0 {
                             return Err(crate::SimpleDnsError::NameDecodeLimitExceeded);
                         }
 
-                        *budget -= 1;
+                        options.ptr_budget -= 1;
 
                         let mut pointer = len as u16;
                         pointer <<= 8;
@@ -366,6 +368,12 @@ impl<'a> WireParse<'a> for Name<'a> {
                     }
                     len => {
                         *name_len += 1 + len as usize;
+
+                        let max_length = if options.mdns {
+                            MAX_MDNS_NAME_LENGTH
+                        } else {
+                            MAX_NAME_LENGTH
+                        };
 
                         // Checking the full name len to avoid circular pointers
                         if *name_len >= max_length {
@@ -379,7 +387,7 @@ impl<'a> WireParse<'a> for Name<'a> {
                         // Parsing allow invalid characters in the label.
                         // However, the length of the label must be validated (above)
                         let label = data.get_slice(len as usize)?;
-                        if mdns {
+                        if options.mdns {
                             validate_utf8(label)?;
                         }
 
@@ -391,21 +399,8 @@ impl<'a> WireParse<'a> for Name<'a> {
 
         let mut labels = Vec::new();
         let mut name_len = 0usize;
-        let mut budget = options.ptr_budget;
-        let max_length = if options.mdns {
-            MAX_MDNS_NAME_LENGTH
-        } else {
-            MAX_NAME_LENGTH
-        };
 
-        let mut pointer = parse_labels(
-            data,
-            &mut name_len,
-            &mut labels,
-            &mut budget,
-            max_length,
-            options.mdns,
-        )?;
+        let mut pointer = parse_labels(data, &mut name_len, &mut labels, options)?;
 
         let mut new_data = data.clone();
         let mut hops = 0;
@@ -421,14 +416,7 @@ impl<'a> WireParse<'a> for Name<'a> {
 
             new_data = new_data.new_at(p)?;
             let labels_before = labels.len();
-            pointer = parse_labels(
-                &mut new_data,
-                &mut name_len,
-                &mut labels,
-                &mut budget,
-                max_length,
-                options.mdns,
-            )?;
+            pointer = parse_labels(&mut new_data, &mut name_len, &mut labels, options)?;
 
             // A pointer and no new label means that the jump landed directly on a pointer
             if pointer.is_some() && labels.len() == labels_before {
@@ -440,8 +428,6 @@ impl<'a> WireParse<'a> for Name<'a> {
                 indirects = 0;
             }
         }
-
-        options.ptr_budget = budget;
 
         Ok(Self { labels })
     }

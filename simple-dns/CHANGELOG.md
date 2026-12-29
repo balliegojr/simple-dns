@@ -1,5 +1,32 @@
 # Unreleased
 
+### Breaking
+- `CLASS` has a new variant, `Unknown(u16)`, and can no longer be cast with `as`, use `u16::from`
+  instead. `CLASS` is built with `From<u16>`, and `SimpleDnsError::InvalidClass` was removed
+- Without mDNS, a set cache-flush or unicast-response bit is now part of an unknown class
+- `ISDN::sa` is now an `Option`
+- `rdata::NSAP` holds the address bytes instead of its fields, and has a lifetime. `NSAP::gosip`
+  gives the fields of a US GOSIP address
+- `RData` is now `#[non_exhaustive]`, and has new variants for `X25` and each of the added record
+  types. The data of those types was given as `RData::NULL` before, and is now rejected when
+  malformed
+- `SVCParam::Ech` is now `SVCParam::EchConfigList`, and holds the whole `ECHConfigList` including
+  its 2 octet length, which the previous variant left out [#92]
+- mDNS behaviour must be enabled with `ParsingOptions::mdns` and `WritingOptions::mdns`. Without it:
+  - the cache-flush and unicast-response bits are not written, and are read as part of the class
+  - a query with more than one question fails to parse with `SimpleDnsError::TooManyQuestions`
+    (RFC 9619)
+- With mDNS enabled, parsing a name that is not UTF-8 fails with
+  `SimpleDnsError::InvalidUtf8String`, as does `Name::new_mdns`
+- With mDNS enabled, the header Z bit is ignored, names can be one octet longer, and compression
+  also applies to the names in KX, SRV, NSEC, DNAME and PX records
+- `OPCODE::Reserved` and `RCODE::Reserved` were replaced by `Unknown(u16)`, which keeps the value.
+  These enums can no longer be cast with `as`, use `u16::from` instead
+- `OPT` has a new field, `flags`, which must be given when building one
+- The values of `rdata::OPT` wire masks `RCODE_MASK` and `VERSION_MASK` changed, if used directly
+- Removed `SimpleDnsError::InvalidQType`, which is no longer returned since unknown
+  QTYPE values are accepted
+
 ### Fix
 - Writing fails, instead of truncating values, for an OPCODE above 15, an RCODE that does not fit (above 15 without an
   OPT record) and for section counts or lengths that are too large
@@ -31,6 +58,9 @@
   or with more than 128 pointers in total, fails with `SimpleDnsError::InvalidDnsPacket` [#87]
 
 ### Added
+- The AMTRELAY, APL, CDNSKEY, CDS, CSYNC, DLV, DNAME, HIP, KEY, L32, L64, LP, NID, NSEC3,
+  NSEC3PARAM, NXT, OPENPGPKEY, PX, RESINFO, SIG, SMIMEA, SPF, SSHFP, TKEY, TLSA, TSIG and URI
+  record types
 - `OPT::flags`, `OPT::dnssec_ok` and `OPT::set_dnssec_ok`
 - `SimpleDnsError::NameDecodeLimitExceeded`
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
@@ -40,39 +70,12 @@
   pointers than `Packet::parse` applies
 - `Packet::write_to_with` and `Packet::build_bytes_vec_with`
 - `Name::new_mdns`, for names one octet longer than DNS allows
-- `DNAME` and `PX` record types
 - `SimpleDnsError::TooManyQuestions`
 - `NSAP::gosip` and `GosipNsap`, to read the fields of an address in the US GOSIP format
 
 ### Deprecated
 - `Packet::write_compressed_to` and `Packet::build_bytes_vec_compressed`, use the functions that
   take `WritingOptions`
-
-### Breaking
-- `CLASS` has a new variant, `Unknown(u16)`, and can no longer be cast with `as`, use `u16::from`
-  instead. `CLASS` is built with `From<u16>`, and `SimpleDnsError::InvalidClass` was removed
-- Without mDNS, a set cache-flush or unicast-response bit is now part of an unknown class
-- `ISDN::sa` is now an `Option`
-- `rdata::NSAP` holds the address bytes instead of its fields, and has a lifetime. `NSAP::gosip`
-  gives the fields of a US GOSIP address
-- `RData` has a new variant, `X25`
-- `SVCParam::Ech` is now `SVCParam::EchConfigList`, and holds the whole `ECHConfigList` including
-  its 2 octet length, which the previous variant left out [#92]
-- mDNS behaviour must be enabled with `ParsingOptions::mdns` and `WritingOptions::mdns`. Without it:
-  - the cache-flush and unicast-response bits are not written, and are read as part of the class
-  - a query with more than one question fails to parse with `SimpleDnsError::TooManyQuestions`
-    (RFC 9619)
-- With mDNS enabled, parsing a name that is not UTF-8 fails with
-  `SimpleDnsError::InvalidUtf8String`, as does `Name::new_mdns`
-- With mDNS enabled, the header Z bit is ignored, names can be one octet longer, and compression
-  also applies to the names in KX, SRV, NSEC, DNAME and PX records
-- `RData` has new variants, `DNAME` and `PX`
-- `OPCODE::Reserved` and `RCODE::Reserved` were replaced by `Unknown(u16)`, which keeps the value.
-  These enums can no longer be cast with `as`, use `u16::from` instead
-- `OPT` has a new field, `flags`, which must be given when building one
-- The values of `rdata::OPT` wire masks `RCODE_MASK` and `VERSION_MASK` changed, if used directly
-- Removed `SimpleDnsError::InvalidQType`, which is no longer returned since unknown
-  QTYPE values are accepted
 
 # 0.13.1
 

@@ -98,22 +98,7 @@ Please, refer to [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) for m
 
 
 ## DNS Packet Parser/Builder
-The *Packet* structure provides parsing e building of a DNS packet, it aims to be fully compliant with the RFCs bellow:
-- [RFC 1034](https://tools.ietf.org/html/rfc1034)
-- [RFC 1035](https://tools.ietf.org/html/rfc1035)
-- [RFC 1138](https://tools.ietf.org/html/rfc1138)
-- [RFC 1183](https://tools.ietf.org/html/rfc1183)
-- [RFC 1706](https://tools.ietf.org/html/rfc1706)
-- [RFC 1876](https://tools.ietf.org/html/rfc1876)
-- [RFC 1996](https://tools.ietf.org/html/rfc1996)
-- [RFC 2136](https://tools.ietf.org/html/rfc2136)
-- [RFC 6762](https://tools.ietf.org/html/rfc6762)
-- [RFC 2782](https://tools.ietf.org/html/rfc2782)
-- [RFC 3596](https://tools.ietf.org/html/rfc3596)
-- [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)
-- [RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460)
-
-Other Resource Records defined by other RFCs that are not in this list will be implemented over time
+The *Packet* structure provides parsing and building of a DNS packet.
 
 # Update packets (RFC 2136)
 
