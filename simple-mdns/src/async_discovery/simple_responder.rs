@@ -155,10 +155,9 @@ impl SimpleMdnsResponder {
 
                 loop {
                     select! {
-                        _ = &mut shutdown => {}
-                        _ = recv_and_process() => {
-
-                        }
+                        // The future can't be polled again after it completes
+                        _ = &mut shutdown => return Ok(()),
+                        _ = recv_and_process() => {}
                     }
                 }
             }
