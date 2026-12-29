@@ -61,6 +61,14 @@ impl<'a> Header<'a> {
         }
     }
 
+    /// DSO messages only have the QR flag, the other bits are reserved
+    fn allowed_flags(opcode: OPCODE) -> PacketFlag {
+        match opcode {
+            OPCODE::DSO => PacketFlag::RESPONSE,
+            _ => PacketFlag::all(),
+        }
+    }
+
     pub fn set_flags(&mut self, flags: PacketFlag) {
         self.z_flags |= flags;
     }
@@ -77,16 +85,20 @@ impl<'a> Header<'a> {
     pub fn parse(data: &mut BytesBuffer, options: &mut ParsingOptions) -> crate::Result<Self> {
         let id = data.get_u16()?;
         let flags = data.get_u16()?;
-        // mDNS requires the Z bit to be ignored, RFC 6762 section 18.8
-        if !options.mdns && flags & masks::RESERVED_MASK != 0 {
+        let opcode: OPCODE =
+            ((flags & masks::OPCODE_MASK) >> masks::OPCODE_MASK.trailing_zeros()).into();
+
+        // mDNS requires the Z bit to be ignored, RFC 6762 section 18.8, and so does DSO,
+        // RFC 8490 section 5.4.1
+        if !options.mdns && opcode != OPCODE::DSO && flags & masks::RESERVED_MASK != 0 {
             return Err(crate::SimpleDnsError::InvalidHeaderData);
         }
 
         let header = Self {
             id,
-            opcode: ((flags & masks::OPCODE_MASK) >> masks::OPCODE_MASK.trailing_zeros()).into(),
+            opcode,
             response_code: (flags & masks::RESPONSE_CODE_MASK).into(),
-            z_flags: PacketFlag::from_bits_truncate(flags),
+            z_flags: PacketFlag::from_bits_truncate(flags) & Self::allowed_flags(opcode),
             opt: None,
 
             questions: data.get_u16()?,
@@ -119,7 +131,7 @@ impl<'a> Header<'a> {
     }
 
     fn get_flags(&self) -> u16 {
-        let mut flags = self.z_flags.bits();
+        let mut flags = (self.z_flags & Self::allowed_flags(self.opcode)).bits();
 
         flags |=
             (u16::from(self.opcode) << masks::OPCODE_MASK.trailing_zeros()) & masks::OPCODE_MASK;

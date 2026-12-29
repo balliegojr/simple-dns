@@ -60,12 +60,14 @@ impl<'a> ResourceRecord<'a> {
     }
 
     /// Return true if current resource match given query type
+    ///
+    /// Zone transfers (`AXFR` and `IXFR`) match no record: what they return depends on the zone,
+    /// not on a single record
     pub fn match_qtype(&self, qtype: QTYPE) -> bool {
         let type_code = self.rdata.type_code();
         match qtype {
             QTYPE::ANY => true,
-            QTYPE::IXFR => false,
-            QTYPE::AXFR => true, // TODO: figure out what to do here
+            QTYPE::IXFR | QTYPE::AXFR => false,
             QTYPE::MAILB => type_code == TYPE::MR || type_code == TYPE::MB || type_code == TYPE::MG,
             QTYPE::MAILA => type_code == TYPE::MD || type_code == TYPE::MF,
             QTYPE::TYPE(ty) => ty == type_code,
