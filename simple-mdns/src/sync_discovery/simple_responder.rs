@@ -1,12 +1,18 @@
-use std::sync::{Arc, RwLock};
+use std::{
+    io::ErrorKind,
+    net::{SocketAddr, UdpSocket},
+    sync::{Arc, RwLock},
+    time::Instant,
+};
 
-use simple_dns::{header_buffer, PacketFlag, ResourceRecord, WritingOptions};
+use simple_dns::{header_buffer, Packet, PacketFlag, ResourceRecord};
 
 use crate::{
-    build_reply,
+    encode_reply,
+    query_collector::QueryCollector,
     resource_record_manager::ResourceRecordManager,
     socket_helper::{join_multicast, sender_socket},
-    NetworkScope, SimpleMdnsError,
+    NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE,
 };
 
 const FIVE_MINUTES: u32 = 60 * 5;
@@ -97,15 +103,23 @@ impl SimpleMdnsResponder {
         resources: Arc<RwLock<ResourceRecordManager<'_>>>,
         scope: NetworkScope,
     ) -> Result<(), SimpleMdnsError> {
-        let mut recv_buffer = [0u8; 9000];
+        let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
         let sender_socket = sender_socket(scope.is_v4())?;
 
         let recv_socket = join_multicast(scope)?;
-        recv_socket.set_read_timeout(None)?;
+        let mut collector = QueryCollector::default();
 
         loop {
+            for (addr, query) in collector.take_due(Instant::now()) {
+                Self::send_reply(query, addr, &resources, &sender_socket, &scope)?;
+            }
+            recv_socket.set_read_timeout(collector.read_timeout(Instant::now()))?;
+
             let (count, addr) = match recv_socket.recv_from(&mut recv_buffer) {
                 Ok(received) => received,
+                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    continue;
+                }
                 Err(err) => {
                     log::error!("Failed to read network information {err}");
                     continue;
@@ -118,37 +132,40 @@ impl SimpleMdnsResponder {
             }
 
             match crate::parse_packet(&recv_buffer[..count]) {
-                Ok(packet) => {
-                    match build_reply(packet, &resources.read().unwrap()) {
-                        Some((reply_packet, unicast_response)) => {
-                            let reply = match reply_packet.build_bytes_vec_with(
-                                WritingOptions::default().mdns().with_compression(),
-                            ) {
-                                Ok(reply) => reply,
-                                Err(err) => {
-                                    log::error!("Failed to build reply {err}");
-                                    continue;
-                                }
-                            };
-
-                            let reply_addr = if unicast_response {
-                                addr
-                            } else {
-                                scope.socket_address()
-                            };
-
-                            sender_socket.send_to(&reply, reply_addr)?;
-                        }
-                        None => {
-                            continue;
-                        }
-                    };
+                Ok(packet) if crate::is_standard_message(&packet) => {
+                    if let Some(query) = collector.receive(packet, addr, Instant::now()) {
+                        Self::send_reply(query, addr, &resources, &sender_socket, &scope)?;
+                    }
                 }
+                Ok(_) => {}
                 Err(err) => {
                     log::error!("Received Invalid packet {err}");
                 }
             }
         }
+    }
+
+    fn send_reply(
+        query: Packet,
+        source: SocketAddr,
+        resources: &RwLock<ResourceRecordManager<'_>>,
+        sender_socket: &UdpSocket,
+        scope: &NetworkScope,
+    ) -> Result<(), SimpleMdnsError> {
+        match encode_reply(
+            query,
+            &resources.read().unwrap(),
+            source,
+            scope.socket_address(),
+        ) {
+            Ok(Some((reply, reply_addr))) => {
+                sender_socket.send_to(&reply, reply_addr)?;
+            }
+            Ok(None) => {}
+            Err(err) => log::error!("Failed to build reply {err}"),
+        }
+
+        Ok(())
     }
 
     /// Set the simple mdns responder's rr default ttl in seconds (defaults to 300).

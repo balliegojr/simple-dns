@@ -1,6 +1,21 @@
 # Unreleased
 
+### Fixed
+- Messages with a non-zero opcode or response code are ignored
+- Multicast replies and announcements have ID 0
+- Legacy unicast queries, not sent from port 5353, get a unicast reply that echoes the ID and the
+  question, has TTLs of at most 10 seconds, no cache-flush bits and uncompressed SRV targets
+- The responders don't send the answers that the query already lists with at least half of their
+  TTL
+- The responders wait for the known answers of truncated queries before replying
+- The one-shot resolvers no longer cut off responses larger than 4096 bytes, and skip datagrams
+  shorter than a header
+
 ### Changed
+- The one-shot resolvers ignore the ID of responses and match the answers by name and type instead.
+  `query_packet` now returns only a response with an answer to one of the questions of the packet,
+  so it never returns one for a packet without questions
+- The one-shot resolvers discard the datagrams received before each query
 - Packets are parsed and written with the mDNS options of `simple-dns`. Names in SRV and NSEC
   records are now compressed
 - The responders no longer answer `AXFR` questions, which used to return every record of the name

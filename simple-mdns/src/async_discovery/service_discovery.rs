@@ -12,11 +12,12 @@ use tokio::{
 use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use crate::{
+    query_collector::QueryCollector,
     resource_record_manager::{
         service_discovery_resource_manager, DomainResourceFilter, ResourceRecordManager,
     },
     socket_helper::nonblocking,
-    InstanceInformation, NetworkScope, SimpleMdnsError,
+    InstanceInformation, NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE,
 };
 
 /// Service Discovery implementation using DNS-SD.
@@ -180,19 +181,29 @@ impl ServiceDiscoveryExecutor {
         let recv_socket =
             crate::socket_helper::join_multicast(self.network_scope).and_then(nonblocking)?;
 
-        let mut recv_buffer = [0u8; 9000];
+        let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
+        let mut collector = QueryCollector::default();
         let mut next_expiration = Instant::now() + Duration::from_secs(5);
 
         self.query_service_instances().await?;
 
         loop {
+            for (addr, query) in collector.take_due(std::time::Instant::now()) {
+                if let Err(err) = self.send_reply(query, addr).await {
+                    log::error!("Failed to send reply {err}");
+                }
+            }
+            let reply_deadline = collector.next_deadline().map(Instant::from_std);
+
             select! {
                 packet = recv_socket.recv_from(&mut recv_buffer) => {
                     let (count, addr) = packet?;
-                    if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut on_discovery).await {
+                    if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut on_discovery).await {
                         log::error!("Failed to process received packet {err}");
                     }
                 }
+                // The expression is evaluated even when the branch is disabled
+                _ = sleep_until(reply_deadline.unwrap_or_else(Instant::now)), if reply_deadline.is_some() => {}
                 _ = sleep_until(next_expiration) => {
                     if let Ok(new_expiration) = self.refresh_known_instances().await {
                         next_expiration = new_expiration;
@@ -250,9 +261,14 @@ impl ServiceDiscoveryExecutor {
         &self,
         buf: &[u8],
         origin_addr: SocketAddr,
+        collector: &mut QueryCollector,
         on_discovery: &mut Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
     ) -> Result<(), SimpleMdnsError> {
         let packet = crate::parse_packet(buf)?;
+        if !crate::is_standard_message(&packet) {
+            return Ok(());
+        }
+
         if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
             log::trace!("received response packet {}", packet.id());
             add_response_to_resources(
@@ -263,24 +279,33 @@ impl ServiceDiscoveryExecutor {
                 on_discovery,
             )
             .await;
-        } else {
-            match crate::build_reply(packet, &*self.resource_manager.read().await) {
-                Some((reply_packet, unicast_response)) => {
-                    let reply = reply_packet.build_bytes_vec_with(
-                        WritingOptions::default().mdns().with_compression(),
-                    )?;
+        } else if let Some(query) =
+            collector.receive(packet, origin_addr, std::time::Instant::now())
+        {
+            self.send_reply(query, origin_addr).await?;
+        }
 
-                    let reply_addr = if unicast_response {
-                        origin_addr
-                    } else {
-                        self.network_scope.socket_address()
-                    };
+        Ok(())
+    }
 
-                    self.sender_socket.send_to(&reply, &reply_addr).await?;
-                }
-                None => {
-                    log::debug!("No reply to send");
-                }
+    async fn send_reply(
+        &self,
+        query: Packet<'_>,
+        source: SocketAddr,
+    ) -> Result<(), SimpleMdnsError> {
+        let reply = crate::encode_reply(
+            query,
+            &*self.resource_manager.read().await,
+            source,
+            self.network_scope.socket_address(),
+        )?;
+
+        match reply {
+            Some((reply, reply_addr)) => {
+                self.sender_socket.send_to(&reply, &reply_addr).await?;
+            }
+            None => {
+                log::debug!("No reply to send");
             }
         }
 
@@ -289,7 +314,7 @@ impl ServiceDiscoveryExecutor {
 
     async fn advertise_service(&self, cache_flush: bool) -> Result<(), SimpleMdnsError> {
         log::info!("Advertising service");
-        let mut packet = Packet::new_reply(1);
+        let mut packet = Packet::new_reply(0);
         let resource_manager = self.resource_manager.read().await;
         let mut additional_records = HashSet::new();
 

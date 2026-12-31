@@ -1,9 +1,12 @@
 #![warn(missing_docs)]
 #![doc = include_str!("../README.md")]
-use std::collections::HashSet;
+use std::{collections::HashSet, net::SocketAddr};
 
 use resource_record_manager::DomainResourceFilter;
-use simple_dns::{rdata::RData, Packet, ParsingOptions, TYPE};
+use simple_dns::{
+    rdata::RData, Packet, PacketFlag, ParsingOptions, Question, ResourceRecord, WritingOptions,
+    OPCODE, RCODE, TYPE,
+};
 
 pub mod conversion_utils;
 
@@ -12,6 +15,8 @@ pub use instance_information::InstanceInformation;
 
 mod network_scope;
 pub use network_scope::NetworkScope;
+
+mod query_collector;
 
 mod resource_record_manager;
 
@@ -29,6 +34,13 @@ pub mod sync_discovery;
 #[allow(unused)]
 const UNICAST_RESPONSE: bool = cfg!(not(test));
 
+/// Largest mDNS message, RFC 6762 §17
+#[allow(unused)]
+pub(crate) const MAX_MDNS_PACKET_SIZE: usize = 9000;
+
+/// Largest TTL of a reply to a legacy unicast query, RFC 6762 §6.7
+const MAX_LEGACY_TTL: u32 = 10;
+
 /// Parses a received mDNS packet
 #[allow(unused)]
 pub(crate) fn parse_packet(data: &[u8]) -> simple_dns::Result<Packet<'_>> {
@@ -38,6 +50,83 @@ pub(crate) fn parse_packet(data: &[u8]) -> simple_dns::Result<Packet<'_>> {
         .with_budget(data.len().saturating_mul(4));
 
     Packet::parse_with(data, options)
+}
+
+/// Messages with another opcode or a response code must be ignored, RFC 6762 §18.3 and §18.11
+#[allow(unused)]
+pub(crate) fn is_standard_message(packet: &Packet) -> bool {
+    let standard = packet.opcode() == OPCODE::StandardQuery && packet.rcode() == RCODE::NoError;
+    if !standard {
+        log::debug!("Ignoring message with non-zero opcode or response code");
+    }
+
+    standard
+}
+
+/// Return true if `data` is a response with at least one answer accepted by `accepts`. The message
+/// ID is not compared, RFC 6762 §18.1
+#[allow(unused)]
+pub(crate) fn is_response_with(data: &[u8], accepts: impl Fn(&ResourceRecord) -> bool) -> bool {
+    match parse_packet(data) {
+        Ok(packet) => {
+            packet.has_flags(PacketFlag::RESPONSE)
+                && is_standard_message(&packet)
+                && packet.answers.iter().any(accepts)
+        }
+        Err(err) => {
+            log::debug!("Received invalid packet: {err}");
+            false
+        }
+    }
+}
+
+/// Return true if `record` answers any of the `questions`
+#[allow(unused)]
+pub(crate) fn answers_any(questions: &[Question], record: &ResourceRecord) -> bool {
+    questions.iter().any(|q| {
+        record.name == q.qname
+            && record.match_qclass(q.qclass)
+            && (record.match_qtype(q.qtype) || record.match_qtype(TYPE::CNAME.into()))
+    })
+}
+
+/// Legacy unicast queries are not sent from the mDNS port, RFC 6762 §6.7
+fn is_legacy_query(source: SocketAddr) -> bool {
+    source.port() != network_scope::MULTICAST_PORT
+}
+
+/// Builds the reply to `query`, returning its bytes and the address to send them to
+#[allow(unused)]
+pub(crate) fn encode_reply<'b>(
+    query: Packet,
+    resources: &'b resource_record_manager::ResourceRecordManager<'b>,
+    source: SocketAddr,
+    multicast_address: SocketAddr,
+) -> simple_dns::Result<Option<(Vec<u8>, SocketAddr)>> {
+    let Some((reply, unicast_response)) = build_reply(query, resources, source) else {
+        return Ok(None);
+    };
+
+    // Legacy queriers don't understand the cache-flush bit nor compressed SRV targets
+    let mut options = WritingOptions::default().with_compression();
+    if !is_legacy_query(source) {
+        options = options.mdns();
+    }
+
+    let address = if unicast_response {
+        source
+    } else {
+        multicast_address
+    };
+
+    Ok(Some((reply.build_bytes_vec_with(options)?, address)))
+}
+
+/// Known-answer suppression, RFC 6762 §7.1. The comparison ignores the TTL and the cache-flush bit
+fn is_known_answer(known_answers: &[ResourceRecord], answer: &ResourceRecord) -> bool {
+    known_answers
+        .iter()
+        .any(|known| known == answer && known.ttl >= answer.ttl.div_ceil(2))
 }
 
 /// Finds the SRV record of `service_name` in the packet, and the address of the host it targets if
@@ -77,10 +166,13 @@ pub(crate) fn find_service<'b>(
 pub(crate) fn build_reply<'b>(
     packet: simple_dns::Packet,
     resources: &'b resource_record_manager::ResourceRecordManager<'b>,
+    source: SocketAddr,
 ) -> Option<(Packet<'b>, bool)> {
-    let mut reply_packet = Packet::new_reply(packet.id());
+    let legacy = is_legacy_query(source);
+    // Multicast responses have ID 0, RFC 6762 §18.1
+    let mut reply_packet = Packet::new_reply(if legacy { packet.id() } else { 0 });
 
-    let mut unicast_response = false;
+    let mut unicast_response = legacy;
     let mut additional_query: HashSet<(&simple_dns::Name<'_>, TYPE)> = HashSet::new();
 
     for question in packet.questions.iter() {
@@ -93,6 +185,7 @@ pub(crate) fn build_reply<'b>(
             .get_domain_resources(&question.qname, DomainResourceFilter::authoritative(true))
             .flatten()
             .filter(|r| r.match_qclass(question.qclass) && r.match_qtype(question.qtype))
+            .filter(|r| !is_known_answer(&packet.answers, r))
         {
             reply_packet.answers.push(answer.clone());
 
@@ -118,6 +211,24 @@ pub(crate) fn build_reply<'b>(
             .cloned();
 
         reply_packet.additional_records.extend(addr_records);
+    }
+
+    if legacy {
+        reply_packet.questions = packet
+            .questions
+            .iter()
+            .cloned()
+            .map(Question::into_owned)
+            .collect();
+
+        for record in reply_packet
+            .answers
+            .iter_mut()
+            .chain(&mut reply_packet.additional_records)
+        {
+            record.ttl = record.ttl.min(MAX_LEGACY_TTL);
+            record.cache_flush = false;
+        }
     }
 
     if !reply_packet.answers.is_empty() {
@@ -146,6 +257,25 @@ mod tests {
     };
 
     use super::*;
+
+    fn mdns_source() -> SocketAddr {
+        "192.0.2.1:5353".parse().unwrap()
+    }
+
+    fn legacy_source() -> SocketAddr {
+        "192.0.2.1:40000".parse().unwrap()
+    }
+
+    fn query_for(name: &'static str, qtype: TYPE, id: u16) -> Packet<'static> {
+        let mut packet = Packet::new_query(id);
+        packet.questions.push(Question::new(
+            Name::new_unchecked(name),
+            qtype.into(),
+            simple_dns::CLASS::IN.into(),
+            false,
+        ));
+        packet
+    }
 
     #[test]
     fn parse_packet_reads_mdns_messages() {
@@ -204,7 +334,7 @@ mod tests {
         let resources = get_resources();
 
         let packet = Packet::new_query(1);
-        assert!(build_reply(packet, &resources).is_none());
+        assert!(build_reply(packet, &resources, mdns_source()).is_none());
     }
 
     #[test]
@@ -219,7 +349,7 @@ mod tests {
             false,
         ));
 
-        assert!(build_reply(packet, &resources).is_none());
+        assert!(build_reply(packet, &resources, mdns_source()).is_none());
     }
 
     #[test]
@@ -234,7 +364,7 @@ mod tests {
             true,
         ));
 
-        let (reply, unicast_response) = build_reply(packet, &resources).unwrap();
+        let (reply, unicast_response) = build_reply(packet, &resources, mdns_source()).unwrap();
 
         assert!(unicast_response);
         assert_eq!(1, reply.answers.len());
@@ -272,7 +402,7 @@ mod tests {
             false,
         ));
 
-        let (reply, _) = build_reply(packet, &resources).unwrap();
+        let (reply, _) = build_reply(packet, &resources, mdns_source()).unwrap();
 
         assert_eq!(1, reply.answers.len(), "PTR should be the only answer");
         // additional records: SRV + TXT + A  = 3
@@ -295,7 +425,7 @@ mod tests {
             false,
         ));
 
-        let (reply, unicast_response) = build_reply(packet, &resources).unwrap();
+        let (reply, unicast_response) = build_reply(packet, &resources, mdns_source()).unwrap();
 
         assert!(!unicast_response);
         assert_eq!(1, reply.answers.len());
@@ -366,7 +496,7 @@ mod tests {
             false,
         ));
 
-        let (reply, _) = dbg!(build_reply(packet, &resources).unwrap());
+        let (reply, _) = dbg!(build_reply(packet, &resources, mdns_source()).unwrap());
 
         assert_eq!(
             1,
@@ -379,5 +509,98 @@ mod tests {
             reply.additional_records.len(),
             "SRV, A, and AAAA for the service type should be additional records"
         );
+    }
+
+    #[test]
+    fn only_standard_messages_are_accepted() {
+        let mut packet = Packet::new_reply(0);
+        assert!(is_standard_message(&packet));
+
+        *packet.opcode_mut() = OPCODE::ServerStatusRequest;
+        assert!(!is_standard_message(&packet));
+
+        *packet.opcode_mut() = OPCODE::StandardQuery;
+        *packet.rcode_mut() = RCODE::NameError;
+        assert!(!is_standard_message(&packet));
+    }
+
+    #[test]
+    fn multicast_replies_have_id_zero() {
+        let resources = get_resources();
+        let query = query_for("_res1._tcp.com", TYPE::SRV, 42);
+
+        let (reply, unicast_response) = build_reply(query, &resources, mdns_source()).unwrap();
+
+        assert!(!unicast_response);
+        assert_eq!(0, reply.id());
+        assert!(reply.questions.is_empty());
+    }
+
+    #[test]
+    fn legacy_replies_follow_the_rules_of_dns() {
+        let host = Name::new_unchecked("host.res.local");
+        let mut resources = ResourceRecordManager::new();
+        let mut srv = port_to_srv_record(&Name::new_unchecked("inst.res.local"), 80, 120);
+        if let RData::SRV(srv) = &mut srv.rdata {
+            srv.target = host.clone();
+        }
+        resources.add_authoritative_resource(srv.with_cache_flush(true));
+        resources.add_authoritative_resource(
+            ip_addr_to_resource_record(&host, Ipv4Addr::LOCALHOST.into(), 120)
+                .with_cache_flush(true),
+        );
+
+        let query = query_for("inst.res.local", TYPE::SRV, 42);
+        let (bytes, address) = encode_reply(query, &resources, legacy_source(), mdns_source())
+            .unwrap()
+            .unwrap();
+        assert_eq!(legacy_source(), address);
+
+        // Parsed as DNS, a cache-flush bit would be read as part of the class
+        let reply = Packet::parse(&bytes).unwrap();
+        assert_eq!(42, reply.id());
+        assert_eq!(1, reply.questions.len());
+        assert_eq!(
+            Name::new_unchecked("inst.res.local"),
+            reply.questions[0].qname
+        );
+        assert_eq!(1, reply.additional_records.len());
+        for record in reply.answers.iter().chain(&reply.additional_records) {
+            assert_eq!(10, record.ttl);
+            assert_eq!(simple_dns::CLASS::IN, record.class);
+        }
+
+        // The SRV target is written in full
+        assert!(bytes
+            .windows(16)
+            .any(|w| w == b"\x04host\x03res\x05local\x00"));
+    }
+
+    #[test]
+    fn known_answers_are_suppressed_from_half_of_the_ttl() {
+        let name = Name::new_unchecked("known.local");
+        let record = ip_addr_to_resource_record(&name, Ipv4Addr::LOCALHOST.into(), 121);
+        let mut resources = ResourceRecordManager::new();
+        resources.add_authoritative_resource(record.clone());
+
+        for (ttl, suppressed) in [(121, true), (61, true), (60, false), (0, false)] {
+            let mut query = query_for("known.local", TYPE::A, 0);
+            let mut known = record.clone().with_cache_flush(true);
+            known.name = Name::new_unchecked("KNOWN.local");
+            known.ttl = ttl;
+            query.answers.push(known);
+
+            let reply = build_reply(query, &resources, mdns_source());
+            assert_eq!(suppressed, reply.is_none(), "TTL {ttl}");
+        }
+
+        // Other record data is another answer
+        let mut query = query_for("known.local", TYPE::A, 0);
+        query.answers.push(ip_addr_to_resource_record(
+            &name,
+            Ipv4Addr::BROADCAST.into(),
+            121,
+        ));
+        assert!(build_reply(query, &resources, mdns_source()).is_some());
     }
 }

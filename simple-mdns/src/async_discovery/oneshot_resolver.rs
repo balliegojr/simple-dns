@@ -1,9 +1,9 @@
 use crate::{
     socket_helper::{join_multicast, nonblocking, sender_socket},
-    NetworkScope, SimpleMdnsError, UNICAST_RESPONSE,
+    NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE, UNICAST_RESPONSE,
 };
 use simple_dns::{
-    header_buffer, rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TYPE,
+    rdata::RData, Name, Packet, Question, ResourceRecord, WritingOptions, CLASS, TYPE,
 };
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -12,6 +12,8 @@ use tokio::{
     net::UdpSocket,
     time::{timeout_at, Duration, Instant},
 };
+
+const MAX_DISCARDED: usize = 1024;
 
 /// Provides One Shot queries (legacy mDNS)
 ///
@@ -67,6 +69,7 @@ impl OneShotMdnsResolver {
         &self,
         packet: Packet<'_>,
     ) -> Result<Option<Vec<u8>>, SimpleMdnsError> {
+        self.discard_received();
         self.sender_socket
             .send_to(
                 &packet
@@ -75,7 +78,8 @@ impl OneShotMdnsResolver {
             )
             .await?;
         let deadline = Instant::now() + self.query_timeout;
-        self.get_next_response(packet.id(), deadline).await
+        self.get_next_response(|r| crate::answers_any(&packet.questions, r), deadline)
+            .await
     }
 
     /// Send a query for A or AAAA (IP v4 and v6 respectively) resources and return the first address
@@ -92,6 +96,7 @@ impl OneShotMdnsResolver {
             self.unicast_response,
         ));
 
+        self.discard_received();
         self.sender_socket
             .send_to(
                 &packet
@@ -100,9 +105,12 @@ impl OneShotMdnsResolver {
             )
             .await?;
 
+        let is_address = |r: &ResourceRecord| {
+            r.name == service_name && matches!(r.rdata, RData::A(_) | RData::AAAA(_))
+        };
         let deadline = Instant::now() + self.query_timeout;
         loop {
-            let buffer = match self.get_next_response(packet.id(), deadline).await {
+            let buffer = match self.get_next_response(is_address, deadline).await {
                 Ok(Some(packet)) => packet,
                 Ok(None) => break,
                 Err(err) => {
@@ -150,6 +158,7 @@ impl OneShotMdnsResolver {
             self.unicast_response,
         ));
 
+        self.discard_received();
         self.sender_socket
             .send_to(
                 &packet.build_bytes_vec_with(WritingOptions::default().mdns())?,
@@ -157,9 +166,11 @@ impl OneShotMdnsResolver {
             )
             .await?;
 
+        let is_service =
+            |r: &ResourceRecord| r.name == parsed_name_service && matches!(r.rdata, RData::SRV(_));
         let deadline = Instant::now() + self.query_timeout;
         loop {
-            let buffer = match self.get_next_response(packet.id(), deadline).await {
+            let buffer = match self.get_next_response(is_service, deadline).await {
                 Ok(Some(packet)) => packet,
                 Ok(None) => break,
                 Err(err) => {
@@ -203,21 +214,30 @@ impl OneShotMdnsResolver {
         self.unicast_response = unicast_response;
     }
 
+    /// Discards the datagrams received before a query. Responses are matched by their answers, so an
+    /// old one could be taken as the response to the next query
+    fn discard_received(&self) {
+        let mut buf = [0u8; 1];
+        // Bounded, so constant traffic can't block the query
+        for _ in 0..MAX_DISCARDED {
+            if self.receiver_socket.try_recv_from(&mut buf).is_err() {
+                break;
+            }
+        }
+    }
+
     async fn get_next_response(
         &self,
-        packet_id: u16,
+        accepts: impl Fn(&ResourceRecord) -> bool,
         deadline: Instant,
     ) -> Result<Option<Vec<u8>>, SimpleMdnsError> {
-        let mut buf = [0u8; 4096];
+        let mut buf = [0u8; MAX_MDNS_PACKET_SIZE];
 
         loop {
             match timeout_at(deadline, self.receiver_socket.recv_from(&mut buf[..])).await {
                 Ok(read_task) => {
                     let (count, _) = read_task?;
-                    if header_buffer::has_flags(&buf, simple_dns::PacketFlag::RESPONSE)?
-                        && header_buffer::id(&buf)? == packet_id
-                        && header_buffer::answers(&buf)? > 0
-                    {
+                    if crate::is_response_with(&buf[..count], &accepts) {
                         return Ok(Some(buf[..count].to_vec()));
                     }
                 }
