@@ -6,7 +6,13 @@ use simple_dns::{
     rdata::RData, Name, Packet, Question, ResourceRecord, WritingOptions, CLASS, TYPE,
 };
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::{
+    io::ErrorKind,
+    mem::MaybeUninit,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+};
+
+use socket2::SockRef;
 
 use tokio::{
     net::UdpSocket,
@@ -217,11 +223,16 @@ impl OneShotMdnsResolver {
     /// Discards the datagrams received before a query. Responses are matched by their answers, so an
     /// old one could be taken as the response to the next query
     fn discard_received(&self) {
-        let mut buf = [0u8; 1];
+        // `try_recv_from` of tokio returns `WouldBlock` without reading the socket if the runtime
+        // has not seen the datagrams yet, so read the socket directly
+        let socket = SockRef::from(&self.receiver_socket);
+        let mut buf = [MaybeUninit::uninit(); 1];
         // Bounded, so constant traffic can't block the query
         for _ in 0..MAX_DISCARDED {
-            if self.receiver_socket.try_recv_from(&mut buf).is_err() {
-                break;
+            match socket.recv(&mut buf) {
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                // Windows returns an error for a datagram larger than the buffer
+                _ => {}
             }
         }
     }
