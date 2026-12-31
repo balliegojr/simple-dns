@@ -3,16 +3,18 @@ use simple_dns::{rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TY
 use std::{
     collections::HashSet,
     error::Error,
+    io::ErrorKind,
     net::{SocketAddr, UdpSocket},
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
 use crate::{
+    query_collector::QueryCollector,
     resource_record_manager::{
         service_discovery_resource_manager, DomainResourceFilter, ResourceRecordManager,
     },
-    InstanceInformation, NetworkScope, SimpleMdnsError,
+    InstanceInformation, NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE,
 };
 
 /// Service Discovery implementation using DNS-SD.
@@ -173,7 +175,7 @@ impl ServiceDiscovery {
     /// if `cache_flush` is true, then the resources will have the cache flush flag set, this will
     /// cause them to be removed from any cache that receives the packet.
     pub fn announce(&self, cache_flush: bool) {
-        let mut packet = Packet::new_reply(1);
+        let mut packet = Packet::new_reply(0);
         let resource_manager = self.resource_manager.read().unwrap();
         let mut additional_records = HashSet::new();
 
@@ -239,58 +241,70 @@ impl ServiceDiscovery {
 
         let sender_socket = self.sender_socket.try_clone()?;
         let recv_socket = crate::socket_helper::join_multicast(self.network_scope)?;
-        recv_socket.set_read_timeout(None)?;
 
-        std::thread::spawn(move || loop {
-            let mut recv_buffer = [0u8; 9000];
-            let (count, addr) = match recv_socket.recv_from(&mut recv_buffer) {
-                Ok(received) => received,
+        std::thread::spawn(move || {
+            let mut collector = QueryCollector::default();
+            let send_reply = |query: Packet, source: SocketAddr| match crate::encode_reply(
+                query,
+                &resources.read().unwrap(),
+                source,
+                multicast_address,
+            ) {
+                Ok(Some((reply, reply_addr))) => {
+                    log::debug!("sending reply");
+                    send_packet(&sender_socket, &reply, &reply_addr);
+                }
+                Ok(None) => {
+                    log::debug!("No reply to send");
+                }
                 Err(err) => {
-                    log::error!("Failed to read network information {err}");
-                    continue;
+                    log::error!("Failed to build reply {err}");
                 }
             };
 
-            match crate::parse_packet(&recv_buffer[..count]) {
-                Ok(packet) => {
-                    if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
-                        add_response_to_resources(
-                            packet,
-                            &service_name,
-                            &full_name,
-                            &mut resources.write().unwrap(),
-                            &mut on_discovery,
-                        )
-                    } else {
-                        match crate::build_reply(packet, &resources.read().unwrap()) {
-                            Some((reply_packet, unicast_response)) => {
-                                let reply = match reply_packet.build_bytes_vec_with(
-                                    WritingOptions::default().mdns().with_compression(),
-                                ) {
-                                    Ok(reply) => reply,
-                                    Err(err) => {
-                                        log::error!("Failed to build reply {err}");
-                                        continue;
-                                    }
-                                };
+            loop {
+                for (addr, query) in collector.take_due(Instant::now()) {
+                    send_reply(query, addr);
+                }
+                if let Err(err) =
+                    recv_socket.set_read_timeout(collector.read_timeout(Instant::now()))
+                {
+                    log::error!("Failed to set the read timeout {err}");
+                }
 
-                                let reply_addr = if unicast_response {
-                                    addr
-                                } else {
-                                    multicast_address
-                                };
+                let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
+                let (count, addr) = match recv_socket.recv_from(&mut recv_buffer) {
+                    Ok(received) => received,
+                    Err(err)
+                        if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                    {
+                        continue;
+                    }
+                    Err(err) => {
+                        log::error!("Failed to read network information {err}");
+                        continue;
+                    }
+                };
 
-                                log::debug!("sending reply");
-                                send_packet(&sender_socket, &reply, &reply_addr);
-                            }
-                            None => {
-                                log::debug!("No reply to send");
-                            }
+                match crate::parse_packet(&recv_buffer[..count]) {
+                    Ok(packet) if !crate::is_standard_message(&packet) => {}
+                    Ok(packet) => {
+                        if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
+                            add_response_to_resources(
+                                packet,
+                                &service_name,
+                                &full_name,
+                                &mut resources.write().unwrap(),
+                                &mut on_discovery,
+                            )
+                        } else if let Some(query) = collector.receive(packet, addr, Instant::now())
+                        {
+                            send_reply(query, addr);
                         }
                     }
-                }
-                Err(err) => {
-                    log::error!("Received Invalid Packet {err}");
+                    Err(err) => {
+                        log::error!("Received Invalid Packet {err}");
+                    }
                 }
             }
         });

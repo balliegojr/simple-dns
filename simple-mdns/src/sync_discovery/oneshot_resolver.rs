@@ -1,15 +1,17 @@
 use crate::{
     socket_helper::{join_multicast, sender_socket},
-    NetworkScope, SimpleMdnsError, UNICAST_RESPONSE,
+    NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE, UNICAST_RESPONSE,
 };
 use simple_dns::{
-    header_buffer, rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TYPE,
+    rdata::RData, Name, Packet, Question, ResourceRecord, WritingOptions, CLASS, TYPE,
 };
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
+
+const MAX_DISCARDED: usize = 1024;
 
 /// Provides One Shot queries (legacy mDNS)
 ///
@@ -62,12 +64,13 @@ impl OneShotMdnsResolver {
 
     /// Send a query packet and returns the first response
     pub fn query_packet(&self, packet: Packet) -> Result<Option<Vec<u8>>, SimpleMdnsError> {
+        self.discard_received()?;
         self.sender_socket.send_to(
             &packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
             self.network_scope.socket_address(),
         )?;
         let deadline = Instant::now() + self.query_timeout;
-        self.get_next_response(packet.id(), deadline)
+        self.get_next_response(|r| crate::answers_any(&packet.questions, r), deadline)
     }
 
     /// Send a query for A or AAAA (IP v4 and v6 respectively) resources and return the first address
@@ -84,14 +87,18 @@ impl OneShotMdnsResolver {
             self.unicast_response,
         ));
 
+        self.discard_received()?;
         self.sender_socket.send_to(
             &packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
             self.network_scope.socket_address(),
         )?;
 
+        let is_address = |r: &ResourceRecord| {
+            r.name == service_name && matches!(r.rdata, RData::A(_) | RData::AAAA(_))
+        };
         let deadline = Instant::now() + self.query_timeout;
         loop {
-            let buffer = match self.get_next_response(packet.id(), deadline) {
+            let buffer = match self.get_next_response(is_address, deadline) {
                 Ok(Some(buffer)) => buffer,
                 Ok(None) => break,
                 Err(err) => {
@@ -139,14 +146,17 @@ impl OneShotMdnsResolver {
             self.unicast_response,
         ));
 
+        self.discard_received()?;
         self.sender_socket.send_to(
             &packet.build_bytes_vec_with(WritingOptions::default().mdns())?,
             self.network_scope.socket_address(),
         )?;
 
+        let is_service =
+            |r: &ResourceRecord| r.name == parsed_name_service && matches!(r.rdata, RData::SRV(_));
         let deadline = Instant::now() + self.query_timeout;
         loop {
-            let buffer = match self.get_next_response(packet.id(), deadline) {
+            let buffer = match self.get_next_response(is_service, deadline) {
                 Ok(Some(packet)) => packet,
                 Ok(None) => break,
                 Err(err) => {
@@ -190,29 +200,37 @@ impl OneShotMdnsResolver {
         self.unicast_response = unicast_response;
     }
 
+    /// Discards the datagrams received before a query. Responses are matched by their answers, so an
+    /// old one could be taken as the response to the next query
+    fn discard_received(&self) -> std::io::Result<()> {
+        let mut buf = [0u8; 1];
+        self.receiver_socket.set_nonblocking(true)?;
+        // Bounded, so constant traffic can't block the query
+        for _ in 0..MAX_DISCARDED {
+            if self.receiver_socket.recv_from(&mut buf).is_err() {
+                break;
+            }
+        }
+        self.receiver_socket.set_nonblocking(false)
+    }
+
     fn get_next_response(
         &self,
-        packet_id: u16,
+        accepts: impl Fn(&ResourceRecord) -> bool,
         query_deadline: std::time::Instant,
     ) -> Result<Option<Vec<u8>>, SimpleMdnsError> {
-        let mut buf = [0u8; 4096];
+        let mut buf = [0u8; MAX_MDNS_PACKET_SIZE];
         loop {
             // Packets for other queries must not extend the wait
             if std::time::Instant::now() > query_deadline {
                 return Ok(None);
             }
 
-            match self.receiver_socket.recv_from(&mut buf[..]) {
-                Ok((count, _)) => {
-                    if header_buffer::has_flags(&buf, simple_dns::PacketFlag::RESPONSE)?
-                        && header_buffer::id(&buf)? == packet_id
-                        && header_buffer::answers(&buf)? > 0
-                    {
-                        return Ok(Some(buf[..count].to_vec()));
-                    }
+            // The socket has a short read timeout, the deadline is checked above
+            if let Ok((count, _)) = self.receiver_socket.recv_from(&mut buf[..]) {
+                if crate::is_response_with(&buf[..count], &accepts) {
+                    return Ok(Some(buf[..count].to_vec()));
                 }
-                // The socket has a short read timeout, the deadline is checked above
-                Err(_) => continue,
             }
         }
     }
