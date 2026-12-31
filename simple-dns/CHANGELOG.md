@@ -66,6 +66,8 @@
   the same long chain of pointers. Labels are not counted [#87]
 - Parsing a name with more than 3 compression pointers in a row, without a label between them,
   or with more than 128 pointers in total, fails with `SimpleDnsError::InvalidDnsPacket` [#87]
+- `Name::new`, `Name::new_mdns` and `Label::new` stop early on text that is too long, so the memory
+  they allocate no longer grows with the size of the input
 
 ### Added
 - The AMTRELAY, APL, CDNSKEY, CDS, CSYNC, DLV, DNAME, HIP, KEY, L32, L64, LP, NID, NSEC3,

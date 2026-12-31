@@ -125,17 +125,22 @@ impl<'a> Name<'a> {
     }
 
     fn with_max_length(name: &'a str, max_length: usize) -> crate::Result<Self> {
-        let labels = LabelsIter::new(name.as_bytes())
-            .map(Label::new)
-            .collect::<Result<Vec<Label>, _>>()?;
+        let (labels, _) = LabelsIter::new(name.as_bytes()).try_fold(
+            (Vec::<Label>::new(), Self::MINIMUM_LEN),
+            |(mut labels, mut len), label_bytes| {
+                let label = Label::new(label_bytes)?;
+                len += label.len() + 1;
+                labels.push(label);
 
-        let name = Self { labels };
+                if len > max_length {
+                    Err(crate::SimpleDnsError::InvalidServiceName)
+                } else {
+                    Ok((labels, len))
+                }
+            },
+        )?;
 
-        if name.len() > max_length {
-            Err(crate::SimpleDnsError::InvalidServiceName)
-        } else {
-            Ok(name)
-        }
+        Ok(Self { labels })
     }
 
     /// Create a new Name without checking for size limits or contents.
@@ -1244,6 +1249,31 @@ mod tests {
         // 4 * 64 + 1 = 257 octets
         let too_long = format!("{label63}.{label63}.{label63}.{label63}");
         assert!(Name::new(&too_long).is_err());
+    }
+
+    /// Text of a name with three 63 octet labels and a last one of `last` octets, which encodes to
+    /// `194 + last` octets
+    fn name_text(last: usize) -> crate::lib::String {
+        let label = "a".repeat(63);
+        format!("{label}.{label}.{label}.{}", "a".repeat(last))
+    }
+
+    #[test]
+    fn name_length_boundary() {
+        assert_eq!(255, Name::new(&name_text(61)).unwrap().len());
+        assert_eq!(
+            Name::new(&name_text(62)),
+            Err(SimpleDnsError::InvalidServiceName)
+        );
+    }
+
+    #[test]
+    fn mdns_name_length_boundary() {
+        assert_eq!(256, Name::new_mdns(&name_text(62)).unwrap().len());
+        assert_eq!(
+            Name::new_mdns(&name_text(63)),
+            Err(SimpleDnsError::InvalidServiceName)
+        );
     }
 
     #[test]

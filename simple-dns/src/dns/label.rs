@@ -57,7 +57,15 @@ impl<'a> Label<'a> {
     /// assert!(Label::new(r"bad\1".as_bytes()).is_err());
     /// ```
     pub fn new<T: Into<Cow<'a, [u8]>>>(data: T) -> crate::Result<Self> {
+        /// The longest text of a valid label, with every octet written as `\DDD`.
+        const MAX_LABEL_TEXT_LENGTH: usize = 4 * MAX_LABEL_LENGTH;
+
         let data = data.into();
+        // Ahead of unescaping, which allocates for the whole text.
+        if data.len() > MAX_LABEL_TEXT_LENGTH {
+            return Err(crate::SimpleDnsError::InvalidServiceLabel);
+        }
+
         let label = if let Some((i, _)) = data.iter().enumerate().find(|(_, c)| **c == b'\\') {
             unescape_label(data, i)?
         } else {
@@ -535,5 +543,17 @@ mod tests {
         assert_eq!(r"caf\233.a\255b.local", text);
         assert_eq!(name, Name::new(&text).unwrap());
         assert_eq!("café.local", Name::new("café.local").unwrap().to_string());
+    }
+
+    #[test]
+    fn new_accepts_the_longest_escaped_text() {
+        let text = r"\097".repeat(63);
+        assert_eq!(63, Label::new(text.as_bytes()).unwrap().len());
+    }
+
+    #[test]
+    fn new_rejects_longer_escaped_text() {
+        let text = r"\097".repeat(63);
+        assert!(Label::new((text + "a").as_bytes()).is_err());
     }
 }
