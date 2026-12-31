@@ -138,8 +138,8 @@ impl ServiceDiscovery {
     /// section. It is not necessary to call this method manually, it will be called automatically
     /// when the instance is added to the discovery.
     ///
-    /// if `cache_flush` is true, then the resources will have the cache flush flag set and a TTL of
-    /// zero, this will cause them to be removed from any cache that receives the packet.
+    /// if `cache_flush` is true, then the resources are announced as gone, with a TTL of zero, this
+    /// will cause them to be removed from any cache that receives the packet.
     pub async fn announce(&mut self, cache_flush: bool) -> Result<(), SimpleMdnsError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.advertise_tx
@@ -156,11 +156,7 @@ impl ServiceDiscovery {
         self.resource_manager
             .read()
             .await
-            .get_domain_resources(&self.service_name, DomainResourceFilter::cached())
-            .filter_map(|domain_resources| {
-                InstanceInformation::from_records(&self.service_name, domain_resources)
-            })
-            .collect()
+            .get_known_instances(&self.service_name)
     }
 }
 
@@ -238,9 +234,9 @@ impl ServiceDiscoveryExecutor {
         let now = Instant::now();
         let next_expiration = self
             .resource_manager
-            .read()
+            .write()
             .await
-            .get_next_refresh()
+            .refresh_and_remove_expired()
             .map(Instant::from_std);
 
         log::trace!("next expiration: {:?}", next_expiration);
@@ -326,12 +322,7 @@ impl ServiceDiscoveryExecutor {
             if cache_flush {
                 d_resources
                     .filter(|r| r.match_qclass(CLASS::IN.into()))
-                    .for_each(|r| {
-                        // RFC 6762 section 10.1, a TTL of zero removes the record from the caches
-                        let mut goodbye = r.to_cache_flush_record();
-                        goodbye.ttl = 0;
-                        packet.answers.push(goodbye);
-                    });
+                    .for_each(|r| packet.answers.push(crate::goodbye_record(r)));
             } else {
                 d_resources.cloned().for_each(|resource| {
                     if let RData::SRV(srv) = &resource.rdata {
@@ -403,29 +394,20 @@ async fn add_response_to_resources(
     resource_manager: &RwLock<ResourceRecordManager<'static>>,
     on_discovery: &mut Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
 ) {
-    let resources: Vec<_> = packet
-        .answers
-        .into_iter()
-        .chain(packet.additional_records)
-        .filter(|aw| aw.name.ne(full_name) && aw.name.is_subdomain_of(service_name))
-        .map(|r| r.into_owned())
-        .collect();
-
-    if resources.is_empty() {
-        return;
-    }
-
-    // A TTL of zero announces that the record is gone
-    let instance_information = on_discovery.as_ref().and_then(|_| {
-        InstanceInformation::from_records(service_name, resources.iter().filter(|r| r.ttl > 0))
-    });
-
-    {
+    let instance_information = {
         let mut resource_manager = resource_manager.write().await;
+        let resources = resource_manager.filter_service_records(packet, service_name, full_name);
+
+        // A TTL of zero announces that the record is gone
+        let instance_information = on_discovery.as_ref().and_then(|_| {
+            InstanceInformation::from_records(service_name, resources.iter().filter(|r| r.ttl > 0))
+        });
+
         for resource in resources {
             resource_manager.add_cached_resource(resource);
         }
-    }
+        instance_information
+    };
 
     // The channel can be full, and its receiver may need the resources before it reads the next
     // item, so the lock can't be held here
