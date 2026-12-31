@@ -185,6 +185,9 @@ pub(crate) fn build_reply<'b>(
     let mut unicast_response = legacy;
     let mut additional_query: HashSet<(&simple_dns::Name<'_>, TYPE)> = HashSet::new();
 
+    // The same record can answer more than one question
+    let mut answered = HashSet::new();
+
     for question in packet.questions.iter() {
         if question.unicast_response {
             unicast_response = question.unicast_response
@@ -197,6 +200,9 @@ pub(crate) fn build_reply<'b>(
             .filter(|r| r.match_qclass(question.qclass) && r.match_qtype(question.qtype))
             .filter(|r| !is_known_answer(&packet.answers, r))
         {
+            if !answered.insert(answer) {
+                continue;
+            }
             reply_packet.answers.push(answer.clone());
 
             if let RData::SRV(srv) = &answer.rdata {
@@ -379,6 +385,24 @@ mod tests {
         assert!(unicast_response);
         assert_eq!(1, reply.answers.len());
         assert_eq!(0, reply.additional_records.len());
+    }
+
+    #[test]
+    fn repeated_questions_do_not_repeat_answers() {
+        let resources = get_resources();
+        let question = Question::new(
+            "_res1._tcp.com".try_into().unwrap(),
+            simple_dns::TYPE::A.into(),
+            simple_dns::QCLASS::ANY,
+            false,
+        );
+
+        let mut packet = Packet::new_query(1);
+        packet.questions = vec![question; 100];
+
+        let (reply, _) = build_reply(packet, &resources, mdns_source()).unwrap();
+
+        assert_eq!(1, reply.answers.len());
     }
 
     #[test]

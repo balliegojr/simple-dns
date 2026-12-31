@@ -5,6 +5,10 @@
   equal values have equal hashes
 
 ### Fixed
+- A reply that can't be sent no longer stops `SimpleMdnsResponder`, which a single query could
+  cause
+- Repeated questions no longer repeat the answers in a reply
+- The async responder and `ServiceDiscovery` keep running after an error reading from the network
 - Records with the cache-flush bit are cached, so `ServiceDiscovery` finds the services of
   responders that set it. The bit replaces the older records of the same name, type and class
 - Removed services are announced with a TTL of zero, without the cache-flush bit on PTR records.

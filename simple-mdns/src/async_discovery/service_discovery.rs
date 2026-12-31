@@ -193,9 +193,13 @@ impl ServiceDiscoveryExecutor {
 
             select! {
                 packet = recv_socket.recv_from(&mut recv_buffer) => {
-                    let (count, addr) = packet?;
-                    if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut on_discovery).await {
-                        log::error!("Failed to process received packet {err}");
+                    match packet {
+                        Ok((count, addr)) => {
+                            if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut on_discovery).await {
+                                log::error!("Failed to process received packet {err}");
+                            }
+                        }
+                        Err(err) => log::error!("Failed to read network information {err}"),
                     }
                 }
                 // The expression is evaluated even when the branch is disabled

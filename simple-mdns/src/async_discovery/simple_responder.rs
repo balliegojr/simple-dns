@@ -119,7 +119,13 @@ impl SimpleMdnsResponder {
 
             let deadline = collector.next_deadline();
             let (count, addr) = select! {
-                received = recv_socket.recv_from(&mut recv_buffer) => received?,
+                received = recv_socket.recv_from(&mut recv_buffer) => match received {
+                    Ok(received) => received,
+                    Err(err) => {
+                        log::error!("Failed to read network information {err}");
+                        return Ok(());
+                    }
+                },
                 // The expression is evaluated even when the branch is disabled
                 _ = sleep_until(deadline.unwrap_or_else(Instant::now).into()), if deadline.is_some() => {
                     return Ok(());
@@ -180,7 +186,11 @@ impl SimpleMdnsResponder {
 
         match reply {
             Ok(Some((reply, reply_addr))) => {
-                sender_socket.send_to(&reply, reply_addr).await?;
+                // The reply and its address depend on the query, which comes from the
+                // network, so a failure here must not stop the responder
+                if let Err(err) = sender_socket.send_to(&reply, reply_addr).await {
+                    log::error!("Failed to send reply {err}");
+                }
             }
             Ok(None) => {}
             Err(err) => log::error!("Failed to build reply {err}"),
