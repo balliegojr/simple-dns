@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     net::{IpAddr, SocketAddr},
 };
 
@@ -12,9 +12,9 @@ use simple_dns::{Name, ResourceRecord};
 pub struct InstanceInformation {
     instance_name: String,
     /// Ips for this instance
-    pub ip_addresses: HashSet<IpAddr>,
+    pub ip_addresses: BTreeSet<IpAddr>,
     /// Ports for this instance
-    pub ports: HashSet<u16>,
+    pub ports: BTreeSet<u16>,
     /// Attributes for this instance
     pub attributes: HashMap<String, Option<String>>,
 }
@@ -78,8 +78,8 @@ impl<'a> InstanceInformation {
         service_name: &Name<'b>,
         records: impl Iterator<Item = &'b ResourceRecord<'b>>,
     ) -> Option<Self> {
-        let mut ip_addresses: HashSet<IpAddr> = Default::default();
-        let mut ports = HashSet::new();
+        let mut ip_addresses: BTreeSet<IpAddr> = Default::default();
+        let mut ports = BTreeSet::new();
         let mut attributes = HashMap::new();
 
         let mut instance_name: Option<String> = Default::default();
@@ -189,6 +189,21 @@ fn unescaped_instance_name(instance_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_equal_instances_have_the_same_hash() {
+        // Each instance builds its own sets, their order must not change the hash
+        let instances: std::collections::HashSet<_> = (0..50)
+            .map(|_| {
+                (1..=10).fold(InstanceInformation::new("a".into()), |info, i| {
+                    info.with_ip_address(std::net::Ipv4Addr::new(192, 168, 1, i).into())
+                        .with_port(8000 + u16::from(i))
+                })
+            })
+            .collect();
+
+        assert_eq!(1, instances.len());
+    }
 
     #[test]
     fn test_escaped_instance_name_simple() {

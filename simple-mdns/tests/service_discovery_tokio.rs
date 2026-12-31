@@ -131,7 +131,8 @@ async fn service_is_removed_from_discovery() -> Result<(), Box<dyn Error>> {
     assert_eq!(2, from_c.len());
 
     service_discovery_b.remove_service_from_discovery().await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Removed records are kept for one second
+    tokio::time::sleep(Duration::from_secs(2)).await;
 
     let from_a = service_discovery_a.get_known_services().await;
     let from_b = service_discovery_b.get_known_services().await;
@@ -142,7 +143,8 @@ async fn service_is_removed_from_discovery() -> Result<(), Box<dyn Error>> {
     assert_eq!(1, from_c.len());
 
     service_discovery_a.remove_service_from_discovery().await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Removed records are kept for one second
+    tokio::time::sleep(Duration::from_secs(2)).await;
 
     let from_a = service_discovery_a.get_known_services().await;
     let from_b = service_discovery_b.get_known_services().await;

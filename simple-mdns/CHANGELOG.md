@@ -1,6 +1,16 @@
 # Unreleased
 
+### Breaking Changes
+- `InstanceInformation::ip_addresses` and `InstanceInformation::ports` are now `BTreeSet`, so that
+  equal values have equal hashes
+
 ### Fixed
+- Records with the cache-flush bit are cached, so `ServiceDiscovery` finds the services of
+  responders that set it. The bit replaces the older records of the same name, type and class
+- Removed services are announced with a TTL of zero, without the cache-flush bit on PTR records.
+  A removed or replaced record stays in the cache for one more second
+- `ServiceDiscovery` finds the addresses of services whose SRV target is not the instance name
+- Expired records are removed from the discovery cache, and no longer cause repeated queries
 - Messages with a non-zero opcode or response code are ignored
 - Multicast replies and announcements have ID 0
 - Legacy unicast queries, not sent from port 5353, get a unicast reply that echoes the ID and the

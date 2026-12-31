@@ -122,6 +122,16 @@ pub(crate) fn encode_reply<'b>(
     Ok(Some((reply.build_bytes_vec_with(options)?, address)))
 }
 
+/// The record that announces that `record` is gone, with a TTL of zero, RFC 6762 §10.1
+#[allow(unused)]
+pub(crate) fn goodbye_record<'a>(record: &ResourceRecord<'a>) -> ResourceRecord<'a> {
+    // PTR records are shared with other responders, they can't have the cache-flush bit, §10.2
+    let cache_flush = !matches!(record.rdata, RData::PTR(_));
+    let mut goodbye = record.clone().with_cache_flush(cache_flush);
+    goodbye.ttl = 0;
+    goodbye
+}
+
 /// Known-answer suppression, RFC 6762 §7.1. The comparison ignores the TTL and the cache-flush bit
 fn is_known_answer(known_answers: &[ResourceRecord], answer: &ResourceRecord) -> bool {
     known_answers

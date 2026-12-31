@@ -4,12 +4,13 @@ use std::time::{Duration, Instant};
 
 use radix_trie::{Trie, TrieCommon};
 use simple_dns::rdata::RData;
-use simple_dns::{Name, ResourceRecord};
+use simple_dns::{Name, Packet, ResourceRecord};
 
 use crate::{InstanceInformation, SimpleMdnsError};
 
 /// Records received less than one second before a record with the cache-flush bit are part of the
-/// same set, and are not replaced by it, see RFC 6762 section 10.2
+/// same set, and are not replaced by it. Replaced and removed records are kept for this long before
+/// they expire, see RFC 6762 sections 10.1 and 10.2
 const FLUSH_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
@@ -54,26 +55,98 @@ impl<'a> ResourceRecordManager<'a> {
         let key = get_key(&resource.name);
 
         let exp_info = ExpirationInfo::new(resource.ttl);
+        // A TTL of zero announces that the record is gone
+        let goodbye = resource.ttl == 0;
         match self.cached.get_mut(&key) {
             Some(resources) => {
                 if resource.cache_flush {
-                    resources.retain(|cached, cached_info| {
-                        cached.class != resource.class
-                            || cached.rdata.type_code() != resource.rdata.type_code()
-                            || exp_info.added.duration_since(cached_info.added) <= FLUSH_DELAY
-                    });
+                    for (cached, cached_info) in resources.iter_mut() {
+                        if cached.class == resource.class
+                            && cached.rdata.type_code() == resource.rdata.type_code()
+                            && exp_info.added.duration_since(cached_info.added) > FLUSH_DELAY
+                        {
+                            cached_info.expire_soon(exp_info.added);
+                        }
+                    }
                 }
 
-                // A record with a TTL of zero expires right away
-                resources.insert(resource, exp_info);
+                if !goodbye {
+                    resources.insert(resource, exp_info);
+                } else if let Some(cached_info) = resources.get_mut(&resource) {
+                    cached_info.expire_soon(exp_info.added);
+                }
             }
-            None => {
+            None if !goodbye => {
                 let mut resources = HashMap::new();
                 resources.insert(resource, exp_info);
 
                 self.cached.insert(key, resources);
             }
+            None => {}
         }
+    }
+
+    /// Returns the records of a response that belong to the service: the ones under
+    /// `service_name`, except those of `own_name`, and the addresses of the hosts targeted by the
+    /// SRV records of the service
+    pub fn filter_service_records<'p>(
+        &'a self,
+        packet: Packet<'p>,
+        service_name: &Name<'_>,
+        own_name: &Name<'_>,
+    ) -> Vec<ResourceRecord<'static>> {
+        let (mut records, others): (Vec<_>, Vec<_>) = packet
+            .answers
+            .into_iter()
+            .chain(packet.additional_records)
+            .map(ResourceRecord::into_owned)
+            .partition(|r| r.name.is_subdomain_of(service_name));
+        records.retain(|r| r.name.ne(own_name));
+
+        // The SRV record of a host may have been received in an earlier response
+        let targets: HashSet<Vec<u8>> = records
+            .iter()
+            .chain(
+                self.get_domain_resources(service_name, DomainResourceFilter::cached())
+                    .flatten(),
+            )
+            .filter_map(|r| match &r.rdata {
+                RData::SRV(srv) => Some(get_key(&srv.target)),
+                _ => None,
+            })
+            .collect();
+
+        records.extend(
+            others
+                .into_iter()
+                .filter(|r| is_address(r) && targets.contains(&get_key(&r.name))),
+        );
+
+        records
+    }
+
+    /// Returns the information of every cached instance of the service
+    pub fn get_known_instances(&'a self, service_name: &Name<'a>) -> HashSet<InstanceInformation> {
+        self.get_domain_resources(service_name, DomainResourceFilter::cached())
+            .filter_map(|records| {
+                let records: Vec<_> = records.collect();
+                // The target of a SRV record doesn't have to be the instance name
+                let addresses = records
+                    .iter()
+                    .filter_map(|r| match &r.rdata {
+                        RData::SRV(srv) => self.cached.get(&get_key(&srv.target)),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|(r, exp_info)| is_address(r) && !exp_info.is_expired())
+                    .map(|(r, _)| r);
+
+                InstanceInformation::from_records(
+                    service_name,
+                    records.iter().copied().chain(addresses),
+                )
+            })
+            .collect()
     }
 
     pub fn remove_resource_record(&mut self, resource_record: &ResourceRecord<'a>) {
@@ -109,6 +182,37 @@ impl<'a> ResourceRecordManager<'a> {
     pub fn clear(&mut self) {
         self.authoritative = Default::default();
         self.cached = Default::default();
+    }
+
+    pub fn remove_expired(&mut self) {
+        let expired: Vec<_> = self
+            .cached
+            .iter()
+            .filter(|(_, resources)| resources.values().any(ExpirationInfo::is_expired))
+            .map(|(key, _)| key.clone())
+            .collect();
+
+        for key in expired {
+            let Some(resources) = self.cached.get_mut(&key) else {
+                continue;
+            };
+            resources.retain(|_, exp_info| !exp_info.is_expired());
+
+            // The keys of authoritative resources must stay, see `add_authoritative_resource`
+            if resources.is_empty() && self.authoritative.get(&key).is_none() {
+                self.cached.remove(&key);
+            }
+        }
+    }
+
+    /// Returns the next refresh, then removes the expired records.
+    ///
+    /// The order matters, a record that expired since the previous call still asks for a refresh
+    /// before it is removed
+    pub fn refresh_and_remove_expired(&mut self) -> Option<Instant> {
+        let next_refresh = self.get_next_refresh();
+        self.remove_expired();
+        next_refresh
     }
 
     pub fn get_next_refresh(&self) -> Option<Instant> {
@@ -245,6 +349,10 @@ impl DomainResourceFilter {
     }
 }
 
+fn is_address(record: &ResourceRecord) -> bool {
+    matches!(record.rdata, RData::A(_) | RData::AAAA(_))
+}
+
 /// Returns the labels of `name` from last to first, so the key of a domain is a prefix of the keys
 /// of its subdomains, and of no other key.
 ///
@@ -284,6 +392,12 @@ impl ExpirationInfo {
             expire_at,
             refresh_at,
         }
+    }
+
+    /// Expire the record after [`FLUSH_DELAY`], it is not due for a refresh before that
+    pub fn expire_soon(&mut self, now: Instant) {
+        self.expire_at = self.expire_at.min(now + FLUSH_DELAY);
+        self.refresh_at = self.expire_at;
     }
 
     pub fn should_refresh(&self) -> bool {
@@ -352,7 +466,7 @@ mod tests {
         resources.add_cached_resource(ResourceRecord::new(
             Name::new_unchecked("_srv1._tcp"),
             simple_dns::CLASS::IN,
-            0,
+            60,
             RData::TXT(TXT::new().with_string("version=1").unwrap()),
         ));
 
@@ -444,6 +558,9 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(1100));
         resources.add_cached_resource(txt_record("version=3", 60).with_cache_flush(true));
+        // The replaced records are kept for one more second
+        assert_eq!(4, cached_records(&resources).len());
+        std::thread::sleep(Duration::from_millis(1100));
 
         let cached = cached_records(&resources);
         assert_eq!(2, cached.len());
@@ -457,9 +574,67 @@ mod tests {
             let mut resources = ResourceRecordManager::new();
             resources.add_cached_resource(txt_record("version=1", 60));
             resources.add_cached_resource(txt_record("version=1", 0).with_cache_flush(cache_flush));
-            std::thread::sleep(Duration::from_millis(1));
+            assert_eq!(1, cached_records(&resources).len());
+            assert!(resources.get_next_refresh().is_none());
+
+            std::thread::sleep(Duration::from_millis(1100));
             assert!(cached_records(&resources).is_empty());
         }
+    }
+
+    #[test]
+    pub fn test_goodbye_of_unknown_record_is_not_cached() {
+        let mut resources = ResourceRecordManager::new();
+        resources.add_cached_resource(txt_record("version=1", 0));
+        assert!(cached_records(&resources).is_empty());
+        assert!(resources.get_next_refresh().is_none());
+    }
+
+    #[test]
+    pub fn test_addresses_of_srv_targets_are_part_of_the_service() {
+        let service_name = Name::new_unchecked("_srv1._tcp.local");
+        let own_name = Name::new_unchecked("own._srv1._tcp.local");
+        let srv = ResourceRecord::new(
+            Name::new_unchecked("a._srv1._tcp.local"),
+            simple_dns::CLASS::IN,
+            60,
+            RData::SRV(simple_dns::rdata::SRV {
+                priority: 0,
+                weight: 0,
+                port: 8080,
+                target: Name::new_unchecked("Host.local"),
+            }),
+        );
+
+        let mut resources = ResourceRecordManager::new();
+        resources.add_authoritative_resource(host_record("_srv1._tcp.local"));
+
+        let mut packet = Packet::new_reply(0);
+        packet.answers.push(srv);
+        packet.additional_records.push(host_record("host.local"));
+        packet.additional_records.push(host_record("other.local"));
+        let records = resources.filter_service_records(packet, &service_name, &own_name);
+        assert_eq!(2, records.len());
+        records
+            .into_iter()
+            .for_each(|r| resources.add_cached_resource(r));
+
+        let instances = resources.get_known_instances(&service_name);
+        let instance = instances.iter().next().unwrap();
+        assert_eq!(
+            vec![std::net::IpAddr::from(Ipv4Addr::LOCALHOST)],
+            instance.ip_addresses.iter().copied().collect::<Vec<_>>()
+        );
+
+        // An address received after the SRV record is also accepted
+        let mut packet = Packet::new_reply(0);
+        packet.answers.push(host_record("host.local"));
+        assert_eq!(
+            1,
+            resources
+                .filter_service_records(packet, &service_name, &own_name)
+                .len()
+        );
     }
 
     #[test]
@@ -587,6 +762,59 @@ mod tests {
         );
         assert_eq!(vec!["b.ca"], find(&resources, "b.ca", authoritative(false)));
         assert_eq!(vec!["ab.c"], find(&resources, "ab.c", authoritative(false)));
+    }
+
+    #[test]
+    pub fn test_remove_expired() {
+        let record = |name: &'static str, ttl| {
+            ResourceRecord::new(
+                Name::new_unchecked(name),
+                simple_dns::CLASS::IN,
+                ttl,
+                RData::A(A::from(Ipv4Addr::LOCALHOST)),
+            )
+        };
+        let mut resources = ResourceRecordManager::new();
+        resources.add_authoritative_resource(record("_srv._tcp.local", 60));
+        resources.add_cached_resource(record("_srv._tcp.local", 1));
+        resources.add_cached_resource(record("a._srv._tcp.local", 1));
+        resources.add_cached_resource(record("b._srv._tcp.local", 60));
+        std::thread::sleep(Duration::from_millis(1100));
+
+        // An expired record asks for a refresh until it is removed
+        assert!(resources.get_next_refresh().is_some());
+        resources.remove_expired();
+        assert!(resources.get_next_refresh().is_none());
+
+        assert!(resources
+            .cached
+            .get(&get_key(&Name::new_unchecked("a._srv._tcp.local")))
+            .is_none());
+        assert_eq!(
+            1,
+            resources.cached.values().map(HashMap::len).sum::<usize>()
+        );
+        // The remaining record can still be found from the service name
+        assert_eq!(
+            1,
+            resources
+                .get_domain_resources(
+                    &Name::new_unchecked("_srv._tcp.local"),
+                    DomainResourceFilter::cached()
+                )
+                .count()
+        );
+    }
+
+    #[test]
+    pub fn test_expired_record_asks_for_one_refresh() {
+        let mut resources = ResourceRecordManager::new();
+        resources.add_cached_resource(txt_record("version=1", 1));
+        // The record expires without being checked while it was due for a refresh
+        std::thread::sleep(Duration::from_millis(1100));
+
+        assert!(resources.refresh_and_remove_expired().is_some());
+        assert!(resources.refresh_and_remove_expired().is_none());
     }
 
     #[test]
