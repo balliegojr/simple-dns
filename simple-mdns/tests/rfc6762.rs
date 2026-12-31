@@ -249,3 +249,62 @@ async fn async_resolver_discards_datagrams_received_before_the_query() {
 
     assert_eq!(None, resolver.query_service_address(name).await.unwrap());
 }
+
+/// Checks that the responder still replies after a query whose reply doesn't fit in a datagram.
+/// `name` must have more than 64 KiB of TXT records and one address
+fn check_responder_survives_send_failure(name: &str) {
+    let socket = legacy_socket();
+
+    socket
+        .send_to(&bytes(&query(name, TYPE::TXT, 1)), MULTICAST)
+        .unwrap();
+    assert_eq!(None, receive(&socket));
+
+    socket
+        .send_to(&bytes(&query(name, TYPE::A, 2)), MULTICAST)
+        .unwrap();
+    let reply = receive(&socket).expect("The responder stopped");
+    assert_eq!(2, Packet::parse(&reply).unwrap().id());
+}
+
+/// An address and 300 different TXT records of more than 250 bytes each
+fn oversized_records(name: &'static str) -> Vec<ResourceRecord<'static>> {
+    let mut records = vec![address(name, [10, 0, 0, 1])];
+    records.extend((0..300).map(|i| {
+        let text = format!("{i:0>250}");
+        let txt = TXT::new().with_string(&text).unwrap().into_owned();
+        ResourceRecord::new(
+            Name::new_unchecked(name),
+            CLASS::IN,
+            120,
+            simple_dns::rdata::RData::TXT(txt),
+        )
+    }));
+    records
+}
+
+#[test]
+fn sync_responder_survives_send_failure() {
+    let name = "_sync_send_failure.local";
+    let mut responder = sync_discovery::SimpleMdnsResponder::new(10);
+    for record in oversized_records(name) {
+        responder.add_resource(record);
+    }
+    thread::sleep(Duration::from_millis(200));
+
+    check_responder_survives_send_failure(name);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn async_responder_survives_send_failure() {
+    let name = "_async_send_failure.local";
+    let mut responder = async_discovery::SimpleMdnsResponder::new(10);
+    for record in oversized_records(name) {
+        responder.add_resource(record).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    tokio::task::spawn_blocking(move || check_responder_survives_send_failure(name))
+        .await
+        .unwrap();
+}

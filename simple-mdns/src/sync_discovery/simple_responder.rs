@@ -159,7 +159,11 @@ impl SimpleMdnsResponder {
             scope.socket_address(),
         ) {
             Ok(Some((reply, reply_addr))) => {
-                sender_socket.send_to(&reply, reply_addr)?;
+                // The reply and its address depend on the query, which comes from the
+                // network, so a failure here must not stop the responder
+                if let Err(err) = sender_socket.send_to(&reply, reply_addr) {
+                    log::error!("Failed to send reply {err}");
+                }
             }
             Ok(None) => {}
             Err(err) => log::error!("Failed to build reply {err}"),
