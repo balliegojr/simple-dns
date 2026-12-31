@@ -7,6 +7,7 @@ use simple_dns::{
 };
 
 use std::{
+    io::ErrorKind,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
@@ -207,8 +208,10 @@ impl OneShotMdnsResolver {
         self.receiver_socket.set_nonblocking(true)?;
         // Bounded, so constant traffic can't block the query
         for _ in 0..MAX_DISCARDED {
-            if self.receiver_socket.recv_from(&mut buf).is_err() {
-                break;
+            match self.receiver_socket.recv_from(&mut buf) {
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                // Windows returns an error for a datagram larger than the buffer
+                _ => {}
             }
         }
         self.receiver_socket.set_nonblocking(false)

@@ -229,3 +229,23 @@ async fn async_resolver() {
     sender.join().unwrap();
     assert_eq!(Some(Ipv4Addr::new(10, 0, 0, 4).into()), found);
 }
+
+#[tokio::test]
+async fn async_resolver_discards_datagrams_received_before_the_query() {
+    let name = "rfc-async-stale.local";
+    let mut resolver = async_discovery::OneShotMdnsResolver::new().unwrap();
+    resolver.set_query_timeout(Duration::from_millis(300));
+    // Nothing answers, so the resolver finds its socket empty
+    assert_eq!(None, resolver.query_service_address(name).await.unwrap());
+
+    let mut old = Packet::new_reply(0);
+    old.answers.push(address(name, [10, 0, 0, 1]));
+    let socket = legacy_socket();
+    for _ in 0..3 {
+        socket.send_to(&bytes(&old), MULTICAST).unwrap();
+    }
+    // Blocks the runtime, so it has not seen the datagrams when the query starts
+    thread::sleep(Duration::from_millis(100));
+
+    assert_eq!(None, resolver.query_service_address(name).await.unwrap());
+}
