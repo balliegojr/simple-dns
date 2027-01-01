@@ -7,6 +7,7 @@
   `_name._tcp` or `_name._udp` labels
 
 ### Fixed
+- A full `on_discovery` channel no longer stops the async `ServiceDiscovery`
 - `ServiceDiscovery` queries for the service periodically, with an increasing interval of at most
   one hour, so peers that were missed or that expired are found again
 - The async `ServiceDiscovery` no longer stops for good when the network is not ready at startup,

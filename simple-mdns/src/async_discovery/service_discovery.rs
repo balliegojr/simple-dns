@@ -3,13 +3,18 @@ use tokio::{
     net::UdpSocket,
     select, spawn,
     sync::{
-        mpsc::{channel, Receiver, Sender},
+        mpsc::{channel, error::SendError, OwnedPermit, Receiver, Sender},
         RwLock,
     },
     time::{sleep_until, Instant},
 };
 
-use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use crate::{
     backoff::{Backoff, MAX_QUERY_INTERVAL, MAX_RETRY_INTERVAL},
@@ -20,6 +25,9 @@ use crate::{
     socket_helper::nonblocking,
     InstanceInformation, NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE,
 };
+
+/// Notifications kept while the `on_discovery` channel is full
+const MAX_PENDING_NOTIFICATIONS: usize = 256;
 
 type AnnounceResult = tokio::sync::oneshot::Sender<Result<(), SimpleMdnsError>>;
 
@@ -72,7 +80,8 @@ impl ServiceDiscovery {
     /// `service_name` must be in the standard specified by the mdns RFC, example: **_my_service._tcp.local**
     /// `resource_ttl` refers to the amount of time in seconds your service will be cached in the dns responder.
     /// `on_discovery` channel, if provided, will receive every instance information when
-    /// discovered
+    /// discovered. The service keeps running while the channel is full, and the oldest
+    /// notifications are dropped if more than 256 are waiting
     /// `network_scope` to be used
     pub fn new_with_scope(
         instance_information: InstanceInformation,
@@ -170,8 +179,9 @@ impl ServiceDiscoveryExecutor {
     async fn execution_loop(
         self,
         mut advertise: Receiver<(bool, Option<AnnounceResult>)>,
-        mut on_discovery: Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
+        on_discovery: Option<Sender<InstanceInformation>>,
     ) -> Result<(), SimpleMdnsError> {
+        let mut notifications = Notifications::new(on_discovery);
         let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
         let mut collector = QueryCollector::default();
         let mut next_expiration = Instant::now() + Duration::from_secs(5);
@@ -232,12 +242,15 @@ impl ServiceDiscoveryExecutor {
                 packet = receive(recv_socket.as_ref(), &mut recv_buffer) => {
                     match packet {
                         Ok((count, addr)) => {
-                            if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut on_discovery).await {
+                            if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut notifications).await {
                                 log::error!("Failed to process received packet {err}");
                             }
                         }
                         Err(err) => log::error!("Failed to read network information {err}"),
                     }
+                }
+                permit = reserve(notifications.waiting_channel()) => {
+                    notifications.deliver(permit);
                 }
                 // The expression is evaluated even when the branch is disabled
                 _ = sleep_until(reply_deadline.unwrap_or_else(Instant::now)), if reply_deadline.is_some() => {}
@@ -309,7 +322,7 @@ impl ServiceDiscoveryExecutor {
         buf: &[u8],
         origin_addr: SocketAddr,
         collector: &mut QueryCollector,
-        on_discovery: &mut Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
+        notifications: &mut Notifications,
     ) -> Result<(), SimpleMdnsError> {
         let packet = crate::parse_packet(buf)?;
         if !crate::is_standard_message(&packet) {
@@ -318,13 +331,16 @@ impl ServiceDiscoveryExecutor {
 
         if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
             log::trace!("received response packet {}", packet.id());
-            add_response_to_resources(
+            let instance_information = add_response_to_resources(
                 packet,
                 &self.instance_name,
                 &self.resource_manager,
-                on_discovery,
+                notifications.is_enabled(),
             )
             .await;
+            if let Some(instance_information) = instance_information {
+                notifications.push(instance_information);
+            }
         } else if let Some(query) =
             collector.receive(packet, origin_addr, std::time::Instant::now())
         {
@@ -454,82 +470,122 @@ async fn receive(
     }
 }
 
+/// Instances waiting to be sent to the `on_discovery` channel, which must not block the service
+struct Notifications {
+    channel: Option<Sender<InstanceInformation>>,
+    pending: VecDeque<InstanceInformation>,
+}
+
+impl Notifications {
+    fn new(channel: Option<Sender<InstanceInformation>>) -> Self {
+        Self {
+            channel,
+            pending: VecDeque::new(),
+        }
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.channel.is_some()
+    }
+
+    fn push(&mut self, instance_information: InstanceInformation) {
+        if self.pending.len() >= MAX_PENDING_NOTIFICATIONS {
+            log::warn!("The discovery channel is full, dropping the oldest notification");
+            self.pending.pop_front();
+        }
+        self.pending.push_back(instance_information);
+    }
+
+    /// The channel to reserve a slot in, if there is something to send
+    fn waiting_channel(&self) -> Option<Sender<InstanceInformation>> {
+        self.channel
+            .clone()
+            .filter(|_| !self.pending.is_empty())
+    }
+
+    fn deliver(&mut self, permit: Result<OwnedPermit<InstanceInformation>, SendError<()>>) {
+        match permit {
+            Ok(permit) => {
+                if let Some(instance_information) = self.pending.pop_front() {
+                    permit.send(instance_information);
+                }
+            }
+            // The receiver was dropped
+            Err(_) => {
+                self.channel = None;
+                self.pending.clear();
+            }
+        }
+    }
+}
+
+/// Never returns while there is no channel
+async fn reserve(
+    channel: Option<Sender<InstanceInformation>>,
+) -> Result<OwnedPermit<InstanceInformation>, SendError<()>> {
+    match channel {
+        Some(channel) => channel.reserve_owned().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Caches the records of the response, returning the instance they describe if `notify` is true
 async fn add_response_to_resources(
     packet: Packet<'_>,
     instance_name: &MdnsName<'_>,
     resource_manager: &RwLock<ResourceRecordManager<'static>>,
-    on_discovery: &mut Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
-) {
-    let instance_information = {
-        let mut resource_manager = resource_manager.write().await;
-        let resources = resource_manager.filter_service_records(packet, instance_name);
+    notify: bool,
+) -> Option<InstanceInformation> {
+    let mut resource_manager = resource_manager.write().await;
+    let resources = resource_manager.filter_service_records(packet, instance_name);
 
-        // A TTL of zero announces that the record is gone
-        let instance_information = on_discovery.as_ref().and_then(|_| {
+    // A TTL of zero announces that the record is gone
+    let instance_information = notify
+        .then(|| {
             InstanceInformation::from_records(
                 instance_name.get_service_name().unwrap().as_ref(),
                 resources.iter().filter(|r| r.ttl > 0),
             )
-        });
+        })
+        .flatten();
 
-        for resource in resources {
-            resource_manager.add_cached_resource(resource);
-        }
-        instance_information
-    };
-
-    // The channel can be full, and its receiver may need the resources before it reads the next
-    // item, so the lock can't be held here
-    if let (Some(channel), Some(instance_information)) = (&on_discovery, instance_information)
-        && channel.send(instance_information).await.is_err()
-    {
-        *on_discovery = None
+    for resource in resources {
+        resource_manager.add_cached_resource(resource);
     }
+
+    instance_information
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversion_utils::socket_addr_to_srv_and_address;
-    use simple_dns::Name;
 
     #[tokio::test]
-    async fn resources_are_available_while_the_channel_is_full() {
-        let instance_name = Name::new_unchecked("other._srv._tcp.local");
-        let resource_manager = Arc::new(RwLock::new(ResourceRecordManager::new()));
-
+    async fn the_oldest_notifications_are_dropped_when_too_many_wait() {
         let (tx, mut rx) = channel(1);
-        tx.send(InstanceInformation::new("first".into()))
-            .await
-            .unwrap();
+        let mut notifications = Notifications::new(Some(tx));
+        assert!(notifications.waiting_channel().is_none());
 
-        let mut packet = Packet::new_reply(1);
-        let (srv, address) =
-            socket_addr_to_srv_and_address(&instance_name, "127.0.0.1:8080".parse().unwrap(), 60);
-        packet.answers.push(srv);
-        packet.answers.push(address);
+        for i in 0..=MAX_PENDING_NOTIFICATIONS {
+            notifications.push(InstanceInformation::new(i.to_string()));
+        }
+        assert_eq!(MAX_PENDING_NOTIFICATIONS, notifications.pending.len());
 
-        let task = tokio::spawn({
-            let resource_manager = resource_manager.clone();
-            async move {
-                let own_name = MdnsName::new_instance_name("own._srv._tcp.local").unwrap();
-                add_response_to_resources(packet, &own_name, &resource_manager, &mut Some(tx)).await
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let permit = reserve(notifications.waiting_channel()).await;
+        notifications.deliver(permit);
+        assert_eq!("1", rx.recv().await.unwrap().unescaped_instance_name());
+    }
 
-        assert!(!task.is_finished());
-        let known = tokio::time::timeout(Duration::from_secs(1), resource_manager.read())
-            .await
-            .expect("The resources are locked while the channel is full")
-            .get_domain_resources(&instance_name, DomainResourceFilter::cached())
-            .flatten()
-            .count();
-        assert_eq!(2, known);
+    #[tokio::test]
+    async fn notifications_stop_when_the_receiver_is_dropped() {
+        let (tx, rx) = channel(1);
+        let mut notifications = Notifications::new(Some(tx));
+        notifications.push(InstanceInformation::new("a".into()));
+        drop(rx);
 
-        rx.recv().await.unwrap();
-        let info = rx.recv().await.unwrap();
-        assert_eq!("other", info.unescaped_instance_name());
-        task.await.unwrap();
+        let permit = reserve(notifications.waiting_channel()).await;
+        notifications.deliver(permit);
+        assert!(!notifications.is_enabled());
+        assert!(notifications.pending.is_empty());
     }
 }
