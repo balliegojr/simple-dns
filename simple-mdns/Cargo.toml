@@ -2,7 +2,7 @@
 name = "simple-mdns"
 version = "0.7.0"
 authors = ["Ilson Roberto Balliego Junior <ilson.balliego@gmail.com>"]
-edition = "2021"
+edition = "2024"
 description = "Rust implementation of mDNS for service discovering (DNS-SD)"
 repository = "https://github.com/balliegojr/simple-dns"
 license = "MIT"
