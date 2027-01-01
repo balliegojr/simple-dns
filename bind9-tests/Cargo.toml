@@ -7,6 +7,6 @@ publish = false
 [build-dependencies]
 bindgen = "0.73.2"
 
-[dependencies]
+[dev-dependencies]
 simple-dns = { path = "../simple-dns" }
 base64 = "0.23.1"
