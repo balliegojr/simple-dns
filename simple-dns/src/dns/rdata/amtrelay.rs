@@ -63,7 +63,7 @@ impl<'a> WireWrite<'a> for AMTRELAY<'a> {
             }
             Gateway::Domain(name) => {
                 out.write_all(&[self.precedence, discovery | 3])?;
-                name.write_to(out, &options.disable_compression())
+                name.write_to(out, &options.compression(false))
             }
         }
     }

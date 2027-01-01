@@ -28,7 +28,7 @@ let bytes = packet.build_bytes_vec();
 assert!(bytes.is_ok());
 
 // Same as above, but Names are compressed
-let bytes = packet.build_bytes_vec_with(WritingOptions::default().with_compression());
+let bytes = packet.build_bytes_vec_with(WritingOptions::default().compression(true));
 assert!(bytes.is_ok());
 
 ```
@@ -61,9 +61,9 @@ Enable it with `ParsingOptions` and `WritingOptions`:
 ```rust
 use simple_dns::{Packet, ParsingOptions, WritingOptions};
 
-let writing = WritingOptions::default().mdns().with_compression();
+let writing = WritingOptions::default().mdns(true).compression(true);
 let bytes = Packet::new_query(0).build_bytes_vec_with(writing).unwrap();
-assert!(Packet::parse_with(&bytes, ParsingOptions::default().mdns()).is_ok());
+assert!(Packet::parse_with(&bytes, ParsingOptions::default().mdns(true)).is_ok());
 ```
 
 EDNS is supported by Packet [opt](Packet::opt) and [opt_mut](Packet::opt_mut) functions, when working with ENDS packets, 

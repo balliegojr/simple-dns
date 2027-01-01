@@ -46,7 +46,7 @@ const MAX_LEGACY_TTL: u32 = 10;
 pub(crate) fn parse_packet(data: &[u8]) -> simple_dns::Result<Packet<'_>> {
     // The same pointer limit as `Packet::parse`, the data comes from the network
     let options = ParsingOptions::default()
-        .mdns()
+        .mdns(true)
         .with_budget(data.len().saturating_mul(4));
 
     Packet::parse_with(data, options)
@@ -108,9 +108,9 @@ pub(crate) fn encode_reply<'b>(
     };
 
     // Legacy queriers don't understand the cache-flush bit nor compressed SRV targets
-    let mut options = WritingOptions::default().with_compression();
+    let mut options = WritingOptions::default().compression(true);
     if !is_legacy_query(source) {
-        options = options.mdns();
+        options = options.mdns(true);
     }
 
     let address = if unicast_response {
@@ -306,7 +306,7 @@ mod tests {
         }
 
         let bytes = packet
-            .build_bytes_vec_with(simple_dns::WritingOptions::default().mdns())
+            .build_bytes_vec_with(simple_dns::WritingOptions::default().mdns(true))
             .unwrap();
         let parsed = parse_packet(&bytes).unwrap();
 

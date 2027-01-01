@@ -78,7 +78,7 @@ impl<'a> WireWrite<'a> for RRSIG<'a> {
         out.write_all(&self.signature_inception.to_be_bytes())?;
         out.write_all(&self.key_tag.to_be_bytes())?;
         self.signer_name
-            .write_to(out, &options.disable_compression())?;
+            .write_to(out, &options.compression(false))?;
         out.write_all(&self.signature)?;
 
         Ok(())

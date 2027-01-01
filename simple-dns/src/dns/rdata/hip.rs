@@ -71,7 +71,7 @@ impl<'a> WireWrite<'a> for HIP<'a> {
         out.write_all(&self.hit)?;
         out.write_all(&self.public_key)?;
 
-        let options = options.disable_compression();
+        let options = options.compression(false);
         for server in &self.rendezvous_servers {
             server.write_to(out, &options)?;
         }

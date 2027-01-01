@@ -94,7 +94,7 @@ impl<'a> WireWrite<'a> for IPSECKEY<'a> {
             }
             Gateway::Domain(name) => {
                 out.write_all(&[self.precedence, 3, self.algorithm])?;
-                name.write_to(out, &options.disable_compression())?
+                name.write_to(out, &options.compression(false))?
             }
         };
         out.write_all(&self.public_key)?;

@@ -20,7 +20,8 @@
   malformed
 - `SVCParam::Ech` is now `SVCParam::EchConfigList`, and holds the whole `ECHConfigList` including
   its 2 octet length, which the previous variant left out [#92]
-- mDNS behaviour must be enabled with `ParsingOptions::mdns` and `WritingOptions::mdns`. Without it:
+- mDNS behaviour must be enabled with `ParsingOptions::mdns(true)` and `WritingOptions::mdns(true)`.
+  Without it:
   - the cache-flush and unicast-response bits are not written, and are read as part of the class
   - a query with more than one question fails to parse with `SimpleDnsError::TooManyQuestions`
     (RFC 9619)
@@ -81,17 +82,14 @@
 - `SimpleDnsError::NameDecodeLimitExceeded`
 - `CharacterString::as_bytes` and `AsRef<[u8]> for CharacterString`, which give the content
   without a copy and without the UTF-8 conversion of `Display`
-- `ParsingOptions` and `WritingOptions`
+- `ParsingOptions` and `WritingOptions`, built with `new` or `default` and changed with their
+  methods: `mdns(bool)`, `with_budget`, `with_derived_budget` and `compression(bool)`
 - `Packet::parse_with`, to parse a packet as mDNS or with another limit on followed compression
   pointers than `Packet::parse` applies
 - `Packet::write_to_with` and `Packet::build_bytes_vec_with`
 - `Name::new_mdns`, for names one octet longer than DNS allows
 - `SimpleDnsError::TooManyQuestions`
 - `NSAP::gosip` and `GosipNsap`, to read the fields of an address in the US GOSIP format
-
-### Deprecated
-- `Packet::write_compressed_to` and `Packet::build_bytes_vec_compressed`, use the functions that
-  take `WritingOptions`
 
 # 0.13.1
 

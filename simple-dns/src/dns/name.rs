@@ -753,15 +753,15 @@ mod tests {
 
         let f_isi_arpa = Name::new_unchecked("F.ISI.ARPA");
         f_isi_arpa
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add F.ISI.ARPA");
         let foo_f_isi_arpa = Name::new_unchecked("FOO.F.ISI.ARPA");
         foo_f_isi_arpa
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add FOO.F.ISI.ARPA");
 
         Name::new_unchecked("BAR.F.ISI.ARPA")
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add FOO.F.ISI.ARPA");
 
         let data = b"\x00\x00\x00\x01F\x03ISI\x04ARPA\x00\x03FOO\xc0\x03\x03BAR\xc0\x03";
@@ -775,19 +775,19 @@ mod tests {
 
         let isi_arpa = Name::new_unchecked("ISI.ARPA");
         isi_arpa
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add ISI.ARPA");
 
         let f_isi_arpa = Name::new_unchecked("F.ISI.ARPA");
         f_isi_arpa
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add F.ISI.ARPA");
         let foo_f_isi_arpa = Name::new_unchecked("FOO.F.ISI.ARPA");
         foo_f_isi_arpa
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add F.ISI.ARPA");
         Name::new_unchecked("BAR.F.ISI.ARPA")
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add F.ISI.ARPA");
 
         let expected = b"\x03ISI\x04ARPA\x00\x01F\xc0\x00\x03FOO\xc0\x0a\x03BAR\xc0\x0a";
@@ -815,14 +815,14 @@ mod tests {
         assert_eq!(lower, upper);
 
         lower
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add foo.local");
         upper
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add FOO.LOCAL");
         // an exact repeat is still compressed
         upper
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add FOO.LOCAL again");
 
         let expected = b"\x03foo\x05local\x00\x03FOO\x05LOCAL\x00\xc0\x0b";
@@ -843,16 +843,16 @@ mod tests {
 
         let foo_bar_baz = Name::new_unchecked("FOO.BAR.BAZ");
         foo_bar_baz
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add FOO.BAR.BAZ");
 
         let foo_bar_buz = Name::new_unchecked("FOO.BAR.BUZ");
         foo_bar_buz
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add FOO.BAR.BUZ");
 
         Name::new_unchecked("FOO.BAR")
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .expect("failed to add FOO.BAR");
 
         let expected = b"\x03FOO\x03BAR\x03BAZ\x00\x03FOO\x03BAR\x03BUZ\x00\x03FOO\x03BAR\x00";
@@ -901,8 +901,8 @@ mod tests {
         let name_one = Name::new_unchecked("ex.com.");
         let mut bytes = Cursor::new(Vec::new());
         let mut out = Compressed::new(&mut bytes);
-        name_one.write_to(&mut out, &WritingOptions::default().with_compression())?;
-        name_one.write_to(&mut out, &WritingOptions::default().with_compression())?;
+        name_one.write_to(&mut out, &WritingOptions::default().compression(true))?;
+        name_one.write_to(&mut out, &WritingOptions::default().compression(true))?;
 
         assert_eq!(10, bytes.get_ref().len());
         Ok(())
@@ -991,22 +991,22 @@ mod tests {
 
         // before the boundary
         let old_pos = out.writer.position();
-        name1.write_to(&mut out, &WritingOptions::default().with_compression())?;
+        name1.write_to(&mut out, &WritingOptions::default().compression(true))?;
         assert_eq!(out.writer.position() - old_pos, name1.len() as u64);
 
         // after the boundary
         let old_pos = out.writer.position();
-        name2.write_to(&mut out, &WritingOptions::default().with_compression())?;
+        name2.write_to(&mut out, &WritingOptions::default().compression(true))?;
         assert_eq!(out.writer.position() - old_pos, name2.len() as u64);
 
         // should be compressed
         let old_pos = out.writer.position();
-        name1.write_to(&mut out, &WritingOptions::default().with_compression())?;
+        name1.write_to(&mut out, &WritingOptions::default().compression(true))?;
         assert_eq!(out.writer.position() - old_pos, 2);
 
         // should not be compressed
         let old_pos = out.writer.position();
-        name2.write_to(&mut out, &WritingOptions::default().with_compression())?;
+        name2.write_to(&mut out, &WritingOptions::default().compression(true))?;
         assert_eq!(out.writer.position() - old_pos, name2.len() as u64);
 
         Ok(())

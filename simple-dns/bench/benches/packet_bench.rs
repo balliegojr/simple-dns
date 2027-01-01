@@ -35,7 +35,7 @@ fn packet_questions_compressed() -> Vec<u8> {
     }
 
     query
-        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .build_bytes_vec_with(WritingOptions::default().compression(true))
         .unwrap()
 }
 

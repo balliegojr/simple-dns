@@ -190,7 +190,7 @@ impl<'a> WireWrite<'a> for SVCB<'a> {
     ) -> crate::Result<()> {
         out.write_all(&self.priority.to_be_bytes())?;
         // RFC9460 §2.2 specifically mentions the TargetName is *uncompressed*.
-        self.target.write_to(out, &options.disable_compression())?;
+        self.target.write_to(out, &options.compression(false))?;
         for param in self.params.values() {
             param.write_to(out, options)?;
         }

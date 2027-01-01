@@ -270,11 +270,10 @@ impl<'a> Packet<'a> {
     /// with compression enabled
     ///
     /// This call will allocate a `Vec<u8>` of 900 bytes, which is enough for a jumbo UDP packet
-    #[deprecated(
-        note = "use `Packet::build_bytes_vec_with` with `WritingOptions::with_compression`"
-    )]
+    ///
+    /// This call is an alias to `Packet::build_bytes_vec(WritingOptions::new().compression(true))`
     pub fn build_bytes_vec_compressed(&self) -> crate::Result<Vec<u8>> {
-        self.build_bytes_vec_with(WritingOptions::default().with_compression())
+        self.build_bytes_vec_with(WritingOptions::new().compression(true))
     }
 
     /// Write the contents of this package in wire format into the provided writer
@@ -302,9 +301,10 @@ impl<'a> Packet<'a> {
     }
 
     /// Write the contents of this package in wire format with enabled compression into the provided writer
-    #[deprecated(note = "use `Packet::write_to_with` with `WritingOptions::with_compression`")]
+    ///
+    /// This call is an alias to `Packet::write_to_with(out, WritingOptions::default().compression(true))`
     pub fn write_compressed_to<T: Write + Seek>(&self, out: &mut T) -> crate::Result<()> {
-        self.write_to_with(out, WritingOptions::default().with_compression())
+        self.write_to_with(out, WritingOptions::default().compression(true))
     }
 
     fn write_sections<W: WireWriter<'a>>(
@@ -387,7 +387,11 @@ impl<'a> Packet<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{dns::CLASS, dns::TYPE, lib::ToString, SimpleDnsError};
+    use crate::{
+        dns::{CLASS, TYPE},
+        lib::ToString,
+        SimpleDnsError,
+    };
 
     use super::*;
 
@@ -416,7 +420,7 @@ mod tests {
 
         let expected = if compressed {
             packet
-                .build_bytes_vec_with(WritingOptions::default().with_compression())
+                .build_bytes_vec_with(WritingOptions::default().compression(true))
                 .unwrap()
         } else {
             packet.build_bytes_vec().unwrap()
@@ -426,7 +430,7 @@ mod tests {
             let result = if compressed {
                 packet.write_to_with(
                     &mut Cursor::new(&mut output[..]),
-                    WritingOptions::default().with_compression(),
+                    WritingOptions::default().compression(true),
                 )
             } else {
                 packet.write_to(&mut output.as_mut_slice())
@@ -437,7 +441,8 @@ mod tests {
             } else {
                 result.unwrap();
                 assert_eq!(output, expected);
-                let parsed = Packet::parse_with(&output, ParsingOptions::default().mdns()).unwrap();
+                let parsed =
+                    Packet::parse_with(&output, ParsingOptions::default().mdns(true)).unwrap();
                 assert_eq!(parsed.questions.len(), packet.questions.len());
                 for (actual, expected) in parsed.questions.iter().zip(&packet.questions) {
                     assert_eq!(actual.qname, expected.qname);
@@ -475,7 +480,7 @@ mod tests {
 
         let query = query.build_bytes_vec().unwrap();
 
-        let parsed = Packet::parse_with(&query, ParsingOptions::default().mdns());
+        let parsed = Packet::parse_with(&query, ParsingOptions::default().mdns(true));
         assert!(parsed.is_ok());
 
         let parsed = parsed.unwrap();

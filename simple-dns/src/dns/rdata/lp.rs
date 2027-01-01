@@ -34,7 +34,7 @@ impl<'a> WireWrite<'a> for LP<'a> {
         options: &WritingOptions,
     ) -> crate::Result<()> {
         out.write_all(&self.preference.to_be_bytes())?;
-        self.fqdn.write_to(out, &options.disable_compression())
+        self.fqdn.write_to(out, &options.compression(false))
     }
 }
 

@@ -137,11 +137,14 @@ mod tests {
             CLASS::IN.into(),
             true,
         )
-        .write_to(&mut Plain(&mut bytes), &WritingOptions::default().mdns())
+        .write_to(
+            &mut Plain(&mut bytes),
+            &WritingOptions::default().mdns(true),
+        )
         .unwrap();
         let parsed = Question::parse(
             &mut BytesBuffer::new(&bytes),
-            &mut ParsingOptions::default().mdns(),
+            &mut ParsingOptions::default().mdns(true),
         )
         .unwrap();
 
