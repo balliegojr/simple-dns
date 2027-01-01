@@ -81,8 +81,8 @@ impl ServiceDiscovery {
             "{}.{service_name}",
             instance_information.escaped_instance_name()
         );
-        let instance_full_name = Name::new(&instance_full_name)?.into_owned();
-        let service_name = Name::new(service_name)?.into_owned();
+        let instance_full_name = Name::new_mdns(&instance_full_name)?.into_owned();
+        let service_name = Name::new_mdns(service_name)?.into_owned();
 
         let resource_manager = service_discovery_resource_manager(
             &service_name,
@@ -215,7 +215,7 @@ impl ServiceDiscovery {
 
         if !packet.answers.is_empty()
             && packet
-                .build_bytes_vec_with(WritingOptions::default().mdns().with_compression())
+                .build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))
                 .map(|bytes| {
                     send_packet(
                         &self.sender_socket,
@@ -329,7 +329,7 @@ fn query_service_instances(
 
     send_packet(
         socket,
-        &packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
+        &packet.build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))?,
         address,
     );
 

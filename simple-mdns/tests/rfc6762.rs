@@ -35,7 +35,7 @@ fn address(name: &str, ip: [u8; 4]) -> ResourceRecord<'_> {
 
 fn bytes(packet: &Packet) -> Vec<u8> {
     packet
-        .build_bytes_vec_with(WritingOptions::default().mdns())
+        .build_bytes_vec_with(WritingOptions::new().mdns(true))
         .unwrap()
 }
 
