@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "simple-mdns"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "radix_trie",
