@@ -10,6 +10,7 @@ use std::{
 };
 
 use crate::{
+    backoff::{Backoff, MAX_QUERY_INTERVAL},
     query_collector::QueryCollector,
     resource_record_manager::{
         service_discovery_resource_manager, DomainResourceFilter, ResourceRecordManager,
@@ -96,14 +97,6 @@ impl ServiceDiscovery {
         service_discovery.refresh_known_instances()?;
         service_discovery.announce(false);
 
-        if let Err(err) = query_service_instances(
-            &service_discovery.instance_name,
-            &service_discovery.sender_socket,
-            &service_discovery.network_scope.socket_address(),
-        ) {
-            log::error!("There was an error queruing service instances: {err}");
-        }
-
         Ok(service_discovery)
     }
 
@@ -131,30 +124,50 @@ impl ServiceDiscovery {
         let sender = self.sender_socket.try_clone()?;
         let address = self.network_scope.socket_address();
 
-        std::thread::spawn(move || loop {
-            log::info!("Refreshing known services");
-            let now = Instant::now();
-            let next_expiration = resource_manager
-                .write()
-                .unwrap()
-                .refresh_and_remove_expired();
+        std::thread::spawn(move || {
+            // Peers that were missed, or lost, are found again by querying periodically
+            let mut query_schedule = Backoff::new(MAX_QUERY_INTERVAL, Instant::now());
+            let mut next_refresh = Instant::now();
 
-            log::trace!("next expiration: {:?}", next_expiration);
-            match next_expiration {
-                Some(expiration) => {
-                    if expiration <= now {
-                        if let Err(err) = query_service_instances(&instance_name, &sender, &address)
-                        {
-                            log::error!("There was an error querying service instances. {err}");
+            loop {
+                let now = Instant::now();
+                if next_refresh <= now {
+                    log::info!("Refreshing known services");
+                    let (next_expiration, expired) = resource_manager
+                        .write()
+                        .unwrap()
+                        .refresh_and_remove_expired();
+                    if expired {
+                        query_schedule.reset(now);
+                    }
+
+                    log::trace!("next expiration: {:?}", next_expiration);
+                    next_refresh = match next_expiration {
+                        Some(expiration) if expiration > now => expiration,
+                        Some(_) => {
+                            if let Err(err) =
+                                query_service_instances(&instance_name, &sender, &address)
+                            {
+                                log::error!("There was an error querying service instances. {err}");
+                            }
+                            now + Duration::from_secs(5)
                         }
-                        std::thread::sleep(Duration::from_secs(5));
-                    } else {
-                        std::thread::sleep(expiration - now);
+                        None => now + Duration::from_secs(5),
+                    };
+                }
+
+                if query_schedule.is_due(now) {
+                    match query_service_instances(&instance_name, &sender, &address) {
+                        Ok(()) => query_schedule.advance(now),
+                        Err(err) => {
+                            log::error!("There was an error querying service instances. {err}");
+                            query_schedule.advance_after_failure(now);
+                        }
                     }
                 }
-                None => {
-                    std::thread::sleep(Duration::from_secs(5));
-                }
+
+                let wake_at = next_refresh.min(query_schedule.deadline());
+                std::thread::sleep(wake_at.saturating_duration_since(Instant::now()));
             }
         });
 
@@ -327,11 +340,10 @@ fn query_service_instances(
         false,
     ));
 
-    send_packet(
-        socket,
+    socket.send_to(
         &packet.build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))?,
         address,
-    );
+    )?;
 
     Ok(())
 }

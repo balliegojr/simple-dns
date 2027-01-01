@@ -7,6 +7,8 @@
   `_name._tcp` or `_name._udp` labels
 
 ### Fixed
+- `ServiceDiscovery` queries for the service periodically, with an increasing interval of at most
+  one hour, so peers that were missed or that expired are found again
 - The async `ServiceDiscovery` no longer stops for good when the network is not ready at startup,
   and `announce` returns the error if it can't send
 - A reply that can't be sent no longer stops `SimpleMdnsResponder`, which a single query could
