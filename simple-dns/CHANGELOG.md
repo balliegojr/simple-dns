@@ -4,6 +4,8 @@
 - DNS Stateful Operations (RFC 8490): `OPCODE::DSO`, the `dso` module and `Packet::dso_tlvs`
 
 ### Breaking
+- `Name::is_link_local`, `Name::is_valid_service_name`, `Name::is_valid_instance_name` and
+  `Name::is_valid_sub_type_name` moved to `MdnsName`, use `MdnsName::try_from(name)`
 - `OPCODE` has a new variant, `DSO`, and `RCODE` has new variants for DSOTYPENI (11) and for
   BADKEY to BADCOOKIE (17 to 23). These values were `Unknown` before
 - DSO messages with a non zero section count or a truncated TLV fail to parse, and their reserved
@@ -26,7 +28,7 @@
   - a query with more than one question fails to parse with `SimpleDnsError::TooManyQuestions`
     (RFC 9619)
 - With mDNS enabled, parsing a name that is not UTF-8 fails with
-  `SimpleDnsError::InvalidUtf8String`, as does `Name::new_mdns`
+  `SimpleDnsError::InvalidUtf8String`, as does `MdnsName::new`
 - With mDNS enabled, the header Z bit is ignored, names can be one octet longer, and compression
   also applies to the names in KX, SRV, NSEC, DNAME and PX records
 - `OPCODE::Reserved` and `RCODE::Reserved` were replaced by `Unknown(u16)`, which keeps the value.
@@ -67,7 +69,7 @@
   the same long chain of pointers. Labels are not counted [#87]
 - Parsing a name with more than 3 compression pointers in a row, without a label between them,
   or with more than 128 pointers in total, fails with `SimpleDnsError::InvalidDnsPacket` [#87]
-- `Name::new`, `Name::new_mdns` and `Label::new` stop early on text that is too long, so the memory
+- `Name::new`, `MdnsName::new` and `Label::new` stop early on text that is too long, so the memory
   they allocate no longer grows with the size of the input
 
 ### Added
@@ -87,7 +89,7 @@
 - `Packet::parse_with`, to parse a packet as mDNS or with another limit on followed compression
   pointers than `Packet::parse` applies
 - `Packet::write_to_with` and `Packet::build_bytes_vec_with`
-- `Name::new_mdns`, for names one octet longer than DNS allows
+- `MdnsName`, for mDNS and DNS-SD names, which may be one octet longer than DNS allows
 - `SimpleDnsError::TooManyQuestions`
 - `NSAP::gosip` and `GosipNsap`, to read the fields of an address in the US GOSIP format
 

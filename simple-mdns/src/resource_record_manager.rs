@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use radix_trie::{Trie, TrieCommon};
 use simple_dns::rdata::RData;
-use simple_dns::{Name, Packet, ResourceRecord};
+use simple_dns::{MdnsName, Name, Packet, ResourceRecord};
 
 use crate::{InstanceInformation, SimpleMdnsError};
 
@@ -86,22 +86,26 @@ impl<'a> ResourceRecordManager<'a> {
         }
     }
 
-    /// Returns the records of a response that belong to the service: the ones under
-    /// `service_name`, except those of `own_name`, and the addresses of the hosts targeted by the
+    /// Returns the records of a response that belong to the service: the ones under the service
+    /// name of `instance_name`, except those of `instance_name` itself, and the addresses of the hosts targeted by the
     /// SRV records of the service
     pub fn filter_service_records<'p>(
         &'a self,
         packet: Packet<'p>,
-        service_name: &Name<'_>,
-        own_name: &Name<'_>,
+        instance_name: &MdnsName<'_>,
     ) -> Vec<ResourceRecord<'static>> {
+        let service_name = instance_name
+            .get_service_name()
+            .expect("invalid instance name");
+        let service_name = service_name.as_ref();
+
         let (mut records, others): (Vec<_>, Vec<_>) = packet
             .answers
             .into_iter()
             .chain(packet.additional_records)
             .map(ResourceRecord::into_owned)
             .partition(|r| r.name.is_subdomain_of(service_name));
-        records.retain(|r| r.name.ne(own_name));
+        records.retain(|r| r.name.ne(instance_name.as_ref()));
 
         // The SRV record of a host may have been received in an earlier response
         let targets: HashSet<Vec<u8>> = records
@@ -410,17 +414,22 @@ impl ExpirationInfo {
 }
 
 pub fn service_discovery_resource_manager<'a>(
-    service_name: &Name<'a>,
-    instance_full_name: &Name<'a>,
+    instance_name: &MdnsName<'a>,
     resource_ttl: u32,
     instance_information: InstanceInformation,
 ) -> Result<ResourceRecordManager<'a>, SimpleMdnsError> {
+    let service_name = instance_name
+        .get_service_name()
+        .ok_or(simple_dns::SimpleDnsError::InvalidServiceName)?
+        .as_name()
+        .into_owned();
+
     let mut resource_manager = ResourceRecordManager::new();
     resource_manager.add_authoritative_resource(ResourceRecord::new(
         service_name.clone(),
         simple_dns::CLASS::IN,
         resource_ttl,
-        RData::PTR(instance_full_name.clone().into()),
+        RData::PTR(instance_name.as_ref().clone().into()),
     ));
 
     // RFC 6763 §9 — register the service type under the meta-query name so that
@@ -429,10 +438,10 @@ pub fn service_discovery_resource_manager<'a>(
         Name::new("_services._dns-sd._udp.local")?.into_owned(),
         simple_dns::CLASS::IN,
         resource_ttl,
-        RData::PTR(service_name.clone().into()),
+        RData::PTR(service_name.into()),
     ));
 
-    for resource in instance_information.into_records(instance_full_name, resource_ttl)? {
+    for resource in instance_information.into_records(instance_name.as_ref(), resource_ttl)? {
         resource_manager.add_authoritative_resource(resource);
     }
 
@@ -592,8 +601,8 @@ mod tests {
 
     #[test]
     pub fn test_addresses_of_srv_targets_are_part_of_the_service() {
-        let service_name = Name::new_unchecked("_srv1._tcp.local");
-        let own_name = Name::new_unchecked("own._srv1._tcp.local");
+        let instance_name =
+            MdnsName::new_instance_name("own._srv1._tcp.local").expect("invalid instance name");
         let srv = ResourceRecord::new(
             Name::new_unchecked("a._srv1._tcp.local"),
             simple_dns::CLASS::IN,
@@ -613,13 +622,14 @@ mod tests {
         packet.answers.push(srv);
         packet.additional_records.push(host_record("host.local"));
         packet.additional_records.push(host_record("other.local"));
-        let records = resources.filter_service_records(packet, &service_name, &own_name);
+        let records = resources.filter_service_records(packet, &instance_name);
         assert_eq!(2, records.len());
         records
             .into_iter()
             .for_each(|r| resources.add_cached_resource(r));
 
-        let instances = resources.get_known_instances(&service_name);
+        let instances =
+            resources.get_known_instances(&instance_name.get_service_name().unwrap().as_name());
         let instance = instances.iter().next().unwrap();
         assert_eq!(
             vec![std::net::IpAddr::from(Ipv4Addr::LOCALHOST)],
@@ -632,7 +642,7 @@ mod tests {
         assert_eq!(
             1,
             resources
-                .filter_service_records(packet, &service_name, &own_name)
+                .filter_service_records(packet, &instance_name)
                 .len()
         );
     }

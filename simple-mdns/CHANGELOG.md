@@ -3,6 +3,8 @@
 ### Breaking Changes
 - `InstanceInformation::ip_addresses` and `InstanceInformation::ports` are now `BTreeSet`, so that
   equal values have equal hashes
+- `ServiceDiscovery::new` and `new_with_scope` return an error if the service name has no
+  `_name._tcp` or `_name._udp` labels
 
 ### Fixed
 - A reply that can't be sent no longer stops `SimpleMdnsResponder`, which a single query could

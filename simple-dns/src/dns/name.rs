@@ -40,12 +40,9 @@ fn validate_utf8(label: &[u8]) -> crate::Result<()> {
 /// ex: `google.com` consists of two labels `google` and `com`
 ///
 /// A name is at most 255 octets long in the wire format, and each label at most 63 octets.
-/// [`Name::new`] checks these limits, but not the content of the labels. Use the `is_valid_*`
-/// methods to check a name against the rules of a given role:
-/// - [`Name::is_valid_hostname`]
-/// - [`Name::is_valid_service_name`]
-/// - [`Name::is_valid_instance_name`]
-/// - [`Name::is_valid_sub_type_name`]
+/// [`Name::new`] checks these limits, but not the content of the labels. Use
+/// [`Name::is_valid_hostname`] to check a host name, and [`MdnsName`] for multicast DNS and DNS-SD
+/// names.
 ///
 /// # Text format
 ///
@@ -101,27 +98,10 @@ impl<'a> Name<'a> {
     ///
     /// Returns an error if an escape sequence is malformed, if a label is longer than 63 octets
     /// after unescaping, or if the encoded name is longer than 255 octets.
-    /// The content of the labels is not checked against a naming rule, use the `is_valid_*`
-    /// methods for that.
+    /// The content of the labels is not checked against a naming rule, see
+    /// [`Name::is_valid_hostname`] and [`MdnsName`].
     pub fn new(name: &'a str) -> crate::Result<Self> {
         Self::with_max_length(name, MAX_NAME_LENGTH)
-    }
-
-    /// Creates a new Name for multicast DNS, which may be one octet longer than a DNS name
-    ///
-    /// The limit is 255 octets not counting the terminating zero, see
-    /// [RFC 6762 appendix C](https://tools.ietf.org/html/rfc6762#appendix-C). The labels must also
-    /// be UTF-8 after unescaping, see
-    /// [RFC 6762 section 16](https://tools.ietf.org/html/rfc6762#section-16). Otherwise it behaves
-    /// like [`Name::new`].
-    pub fn new_mdns(name: &'a str) -> crate::Result<Self> {
-        let name = Self::with_max_length(name, MAX_MDNS_NAME_LENGTH)?;
-        // Escape sequences can produce any octet, even though the text is UTF-8
-        name.labels
-            .iter()
-            .try_for_each(|label| validate_utf8(&label.data))?;
-
-        Ok(name)
     }
 
     fn with_max_length(name: &'a str, max_length: usize) -> crate::Result<Self> {
@@ -162,14 +142,6 @@ impl<'a> Name<'a> {
     pub fn new_with_labels(labels: &[Label<'a>]) -> Self {
         Self {
             labels: labels.to_vec(),
-        }
-    }
-
-    /// Verify if name ends with .local.
-    pub fn is_link_local(&self) -> bool {
-        match self.iter().last() {
-            Some(label) => b"local".eq_ignore_ascii_case(&label.data),
-            None => false,
         }
     }
 
@@ -235,100 +207,6 @@ impl<'a> Name<'a> {
     /// ```
     pub fn is_valid_hostname(&self) -> bool {
         !self.labels.is_empty() && self.labels.iter().all(|label| label.is_valid_hostname())
-    }
-
-    /// Returns `true` if the name is a DNS-SD subtype name:
-    /// `<Subtype>._sub.<sn>._tcp|_udp.<domain>` (RFC 6763 section 7.1).
-    ///
-    /// The subtype can be any label (see [`Label::is_valid_instance_label`]) and does not need to
-    /// start with an underscore. The rest of the name must be a valid service name, see
-    /// [`Name::is_valid_service_name`].
-    ///
-    /// ```
-    /// # use simple_dns::Name;
-    /// assert!(Name::new_unchecked("_printer._sub._http._tcp.local").is_valid_sub_type_name());
-    /// assert!(Name::new_unchecked("The Music Store._sub._http._tcp.local").is_valid_sub_type_name());
-    /// assert!(!Name::new_unchecked("_printer._http._tcp.local").is_valid_sub_type_name());
-    /// ```
-    pub fn is_valid_sub_type_name(&self) -> bool {
-        // <sub>._sub.<sn>._tcp.<servicedomain>.<parentdomain>.
-        if self.labels.is_empty() {
-            return false;
-        }
-
-        let mut labels = self.labels.iter();
-        let (Some(subtype), Some(marker)) = (labels.next(), labels.next()) else {
-            return false;
-        };
-
-        let sub = Label::new_unchecked(&b"_sub"[..]);
-        subtype.is_valid_instance_label() && *marker == sub && Self::validate_service_name(labels)
-    }
-
-    /// Returns `true` if the name is a DNS-SD service instance name:
-    /// `<Instance>.<sn>._tcp|_udp.<domain>` (RFC 6763 section 4.3).
-    ///
-    /// The instance can be any label (see [`Label::is_valid_instance_label`]), including one that
-    /// contains dots. The rest of the name must be a valid service name, see
-    /// [`Name::is_valid_service_name`].
-    ///
-    /// ```
-    /// # use simple_dns::Name;
-    /// assert!(Name::new_unchecked("My Printer._ipp._tcp.local").is_valid_instance_name());
-    /// // the escaped dot keeps `My. Printer` as a single label
-    /// assert!(Name::new(r"My\. Printer._ipp._tcp.local").unwrap().is_valid_instance_name());
-    /// assert!(!Name::new_unchecked("My Printer._ipp._ftp.local").is_valid_instance_name());
-    /// ```
-    pub fn is_valid_instance_name(&self) -> bool {
-        // <Instance>.<sn>._tcp.<servicedomain>.<parentdomain>.
-
-        if self.labels.is_empty() {
-            return false;
-        }
-
-        let mut labels = self.labels.iter();
-        let Some(instance_name) = labels.next() else {
-            return false;
-        };
-
-        instance_name.is_valid_instance_label() && Self::validate_service_name(labels)
-    }
-
-    /// Returns `true` if the name is a DNS-SD service name: `<sn>._tcp|_udp.<domain>`
-    /// (RFC 6763 sections 4.1.2 and 7).
-    ///
-    /// - the first label must pass [`Label::is_valid_service_label`]
-    /// - the second label must be `_tcp` or `_udp`, ignoring case
-    /// - the remaining domain labels must pass [`Label::is_valid_hostname`]
-    ///
-    /// This is a syntax check. It does not check that the service is registered.
-    ///
-    /// ```
-    /// # use simple_dns::Name;
-    /// assert!(Name::new_unchecked("_http._tcp.local").is_valid_service_name());
-    /// assert!(!Name::new_unchecked("http._tcp.local").is_valid_service_name());
-    /// assert!(!Name::new_unchecked("_http._ftp.local").is_valid_service_name());
-    /// ```
-    pub fn is_valid_service_name(&self) -> bool {
-        if self.labels.is_empty() {
-            return false;
-        }
-
-        // <sn>._tcp . <servicedomain> . <parentdomain>.
-        Self::validate_service_name(self.labels.iter())
-    }
-
-    fn validate_service_name(mut labels: Iter<'_, Label<'_>>) -> bool {
-        let (Some(sn), Some(protocol)) = (labels.next(), labels.next()) else {
-            return false;
-        };
-
-        let tcp = Label::new_unchecked(&b"_tcp"[..]);
-        let udp = Label::new_unchecked(&b"_udp"[..]);
-
-        sn.is_valid_service_label()
-            && (*protocol == tcp || *protocol == udp)
-            && labels.all(|l| l.is_valid_hostname())
     }
 
     /// Returns the bytes of each of the labels that compose this Name
@@ -536,6 +414,251 @@ impl Hash for Name<'_> {
     }
 }
 
+/// A [`Name`] used in multicast DNS (RFC 6762) and DNS-based Service Discovery (RFC 6763)
+///
+/// An mDNS name may be one octet longer than a DNS name: the limit is 255 octets not counting the
+/// terminating zero, see [RFC 6762 appendix C](https://tools.ietf.org/html/rfc6762#appendix-C).
+/// Its labels must be UTF-8, see
+/// [RFC 6762 section 16](https://tools.ietf.org/html/rfc6762#section-16).
+///
+/// Use [`MdnsName::as_name`] wherever a [`Name`] is needed, and `TryFrom<Name>` to check a parsed
+/// name.
+///
+/// ```
+/// # use simple_dns::MdnsName;
+/// let instance = MdnsName::new_instance_name(r"My\.Printer._ipp._tcp.local").unwrap();
+/// let service = instance.get_service_name().unwrap();
+/// assert_eq!("_ipp._tcp.local", service.to_string());
+/// ```
+#[derive(Debug, Eq, PartialEq, Hash, Clone)]
+pub struct MdnsName<'a> {
+    name: Name<'a>,
+}
+
+impl<'a> MdnsName<'a> {
+    /// Creates a new MdnsName from text in the format described in the
+    /// [`Name` docs](Name#text-format).
+    ///
+    /// Returns an error if an escape sequence is malformed, if a label is longer than 63 octets
+    /// or is not UTF-8 after unescaping, or if the encoded name is longer than 256 octets.
+    pub fn new(name: &'a str) -> crate::Result<Self> {
+        let name = Name::with_max_length(name, MAX_MDNS_NAME_LENGTH)?;
+        // Escape sequences can produce any octet, even though the text is UTF-8
+        name.labels
+            .iter()
+            .try_for_each(|label| validate_utf8(&label.data))?;
+
+        Ok(Self { name })
+    }
+
+    /// Creates a new service name: `<sn>._tcp|_udp.<domain>`
+    ///
+    /// Behaves like [`MdnsName::new`], and also returns
+    /// [`SimpleDnsError::InvalidServiceName`](crate::SimpleDnsError::InvalidServiceName) if
+    /// [`MdnsName::is_valid_service_name`] is false.
+    ///
+    /// ```
+    /// # use simple_dns::MdnsName;
+    /// assert!(MdnsName::new_service_name("_http._tcp.local").is_ok());
+    /// assert!(MdnsName::new_service_name("http._tcp.local").is_err());
+    /// ```
+    pub fn new_service_name(name: &'a str) -> crate::Result<Self> {
+        let name = Self::new(name)?;
+        if name.is_valid_service_name() {
+            Ok(name)
+        } else {
+            Err(crate::SimpleDnsError::InvalidServiceName)
+        }
+    }
+
+    /// Creates a new service instance name: `<Instance>.<sn>._tcp|_udp.<domain>`
+    ///
+    /// Dots and backslashes inside the instance label must be escaped. Behaves like
+    /// [`MdnsName::new`], and also returns
+    /// [`SimpleDnsError::InvalidServiceName`](crate::SimpleDnsError::InvalidServiceName) if
+    /// [`MdnsName::is_valid_instance_name`] is false.
+    ///
+    /// ```
+    /// # use simple_dns::MdnsName;
+    /// assert!(MdnsName::new_instance_name("My Printer._ipp._tcp.local").is_ok());
+    /// assert!(MdnsName::new_instance_name("_ipp._tcp.local").is_err());
+    /// ```
+    pub fn new_instance_name(name: &'a str) -> crate::Result<Self> {
+        let name = Self::new(name)?;
+        if name.is_valid_instance_name() {
+            Ok(name)
+        } else {
+            Err(crate::SimpleDnsError::InvalidServiceName)
+        }
+    }
+
+    /// Returns this name as a [`Name`], borrowing the content of the labels
+    pub fn as_name(&self) -> Name<'_> {
+        Name {
+            labels: self.name.labels.clone(),
+        }
+    }
+
+    /// Returns the service name portion, `<sn>._tcp|_udp.<domain>`, of a service, instance or
+    /// subtype name.
+    ///
+    /// The portion starts at the first label beginning with `_` that is followed by `_tcp` or
+    /// `_udp`. It is not checked further, use [`MdnsName::is_valid_service_name`] for that.
+    ///
+    /// Returns `None` if there is no such pair of labels.
+    ///
+    /// ```
+    /// # use simple_dns::MdnsName;
+    /// let name = MdnsName::new("_printer._sub._http._tcp.local").unwrap();
+    /// assert_eq!("_http._tcp.local", name.get_service_name().unwrap().to_string());
+    ///
+    /// assert!(MdnsName::new("host.local").unwrap().get_service_name().is_none());
+    /// ```
+    pub fn get_service_name(&self) -> Option<MdnsName<'_>> {
+        let tcp = Label::new_unchecked(&b"_tcp"[..]);
+        let udp = Label::new_unchecked(&b"_udp"[..]);
+
+        let start = self.name.labels.windows(2).position(|pair| {
+            pair[0].data.starts_with(b"_") && (pair[1] == tcp || pair[1] == udp)
+        })?;
+
+        Some(MdnsName {
+            name: Name::new_with_labels(&self.name.labels[start..]),
+        })
+    }
+
+    /// Transforms the inner data into its owned type
+    pub fn into_owned<'b>(self) -> MdnsName<'b> {
+        MdnsName {
+            name: self.name.into_owned(),
+        }
+    }
+
+    /// Verify if name ends with .local.
+    pub fn is_link_local(&self) -> bool {
+        match self.name.labels.last() {
+            Some(label) => b"local".eq_ignore_ascii_case(&label.data),
+            None => false,
+        }
+    }
+
+    /// Returns `true` if the name is a DNS-SD subtype name:
+    /// `<Subtype>._sub.<sn>._tcp|_udp.<domain>` (RFC 6763 section 7.1).
+    ///
+    /// The subtype can be any label (see [`Label::is_valid_instance_label`]) and does not need to
+    /// start with an underscore. The rest of the name must be a valid service name, see
+    /// [`MdnsName::is_valid_service_name`].
+    ///
+    /// ```
+    /// # use simple_dns::MdnsName;
+    /// let is_sub_type = |name| MdnsName::new(name).unwrap().is_valid_sub_type_name();
+    /// assert!(is_sub_type("_printer._sub._http._tcp.local"));
+    /// assert!(is_sub_type("The Music Store._sub._http._tcp.local"));
+    /// assert!(!is_sub_type("_printer._http._tcp.local"));
+    /// ```
+    pub fn is_valid_sub_type_name(&self) -> bool {
+        // <sub>._sub.<sn>._tcp.<servicedomain>.<parentdomain>.
+        let mut labels = self.name.labels.iter();
+        let (Some(subtype), Some(marker)) = (labels.next(), labels.next()) else {
+            return false;
+        };
+
+        let sub = Label::new_unchecked(&b"_sub"[..]);
+        subtype.is_valid_instance_label() && *marker == sub && Self::validate_service_name(labels)
+    }
+
+    /// Returns `true` if the name is a DNS-SD service instance name:
+    /// `<Instance>.<sn>._tcp|_udp.<domain>` (RFC 6763 section 4.3).
+    ///
+    /// The instance can be any label (see [`Label::is_valid_instance_label`]), including one that
+    /// contains dots. The rest of the name must be a valid service name, see
+    /// [`MdnsName::is_valid_service_name`].
+    ///
+    /// ```
+    /// # use simple_dns::MdnsName;
+    /// let is_instance = |name| MdnsName::new(name).unwrap().is_valid_instance_name();
+    /// assert!(is_instance("My Printer._ipp._tcp.local"));
+    /// // the escaped dot keeps `My. Printer` as a single label
+    /// assert!(is_instance(r"My\. Printer._ipp._tcp.local"));
+    /// assert!(!is_instance("My Printer._ipp._ftp.local"));
+    /// ```
+    pub fn is_valid_instance_name(&self) -> bool {
+        // <Instance>.<sn>._tcp.<servicedomain>.<parentdomain>.
+        let mut labels = self.name.labels.iter();
+        let Some(instance_name) = labels.next() else {
+            return false;
+        };
+
+        instance_name.is_valid_instance_label() && Self::validate_service_name(labels)
+    }
+
+    /// Returns `true` if the name is a DNS-SD service name: `<sn>._tcp|_udp.<domain>`
+    /// (RFC 6763 sections 4.1.2 and 7).
+    ///
+    /// - the first label must pass [`Label::is_valid_service_label`]
+    /// - the second label must be `_tcp` or `_udp`, ignoring case
+    /// - the remaining domain labels must pass [`Label::is_valid_hostname`]
+    ///
+    /// This is a syntax check. It does not check that the service is registered.
+    ///
+    /// ```
+    /// # use simple_dns::MdnsName;
+    /// let is_service = |name| MdnsName::new(name).unwrap().is_valid_service_name();
+    /// assert!(is_service("_http._tcp.local"));
+    /// assert!(!is_service("http._tcp.local"));
+    /// assert!(!is_service("_http._ftp.local"));
+    /// ```
+    pub fn is_valid_service_name(&self) -> bool {
+        // <sn>._tcp . <servicedomain> . <parentdomain>.
+        Self::validate_service_name(self.name.labels.iter())
+    }
+
+    fn validate_service_name(mut labels: Iter<'_, Label<'_>>) -> bool {
+        let (Some(sn), Some(protocol)) = (labels.next(), labels.next()) else {
+            return false;
+        };
+
+        let tcp = Label::new_unchecked(&b"_tcp"[..]);
+        let udp = Label::new_unchecked(&b"_udp"[..]);
+
+        sn.is_valid_service_label()
+            && (*protocol == tcp || *protocol == udp)
+            && labels.all(|l| l.is_valid_hostname())
+    }
+}
+
+/// Checks that a [`Name`], such as a parsed one, is within the mDNS limits
+impl<'a> TryFrom<Name<'a>> for MdnsName<'a> {
+    type Error = crate::SimpleDnsError;
+
+    fn try_from(name: Name<'a>) -> Result<Self, Self::Error> {
+        for label in &name.labels {
+            if label.is_empty() || label.len() > MAX_LABEL_LENGTH {
+                return Err(crate::SimpleDnsError::InvalidServiceLabel);
+            }
+            validate_utf8(&label.data)?;
+        }
+
+        if name.len() > MAX_MDNS_NAME_LENGTH {
+            return Err(crate::SimpleDnsError::InvalidServiceName);
+        }
+
+        Ok(Self { name })
+    }
+}
+
+impl Display for MdnsName<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        Display::fmt(&self.name, f)
+    }
+}
+
+impl<'a> AsRef<Name<'a>> for MdnsName<'a> {
+    fn as_ref(&self) -> &Name<'a> {
+        &self.name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,6 +671,18 @@ mod tests {
         lib::{vec, ToString, Vec},
         SimpleDnsError,
     };
+
+    fn mdns(text: &str) -> MdnsName<'_> {
+        MdnsName {
+            name: Name::new_unchecked(text),
+        }
+    }
+
+    fn mdns_with_labels<'a>(labels: &[Label<'a>]) -> MdnsName<'a> {
+        MdnsName {
+            name: Name::new_with_labels(labels),
+        }
+    }
 
     #[test]
     fn construct_valid_names() {
@@ -563,8 +698,10 @@ mod tests {
 
     #[test]
     fn is_link_local() {
-        assert!(!Name::new("some.example.com").unwrap().is_link_local());
-        assert!(Name::new("some.example.local.").unwrap().is_link_local());
+        assert!(!MdnsName::new("some.example.com").unwrap().is_link_local());
+        assert!(MdnsName::new("some.example.local.")
+            .unwrap()
+            .is_link_local());
     }
 
     #[test]
@@ -1269,9 +1406,9 @@ mod tests {
 
     #[test]
     fn mdns_name_length_boundary() {
-        assert_eq!(256, Name::new_mdns(&name_text(62)).unwrap().len());
+        assert_eq!(256, MdnsName::new(&name_text(62)).unwrap().as_name().len());
         assert_eq!(
-            Name::new_mdns(&name_text(63)),
+            MdnsName::new(&name_text(63)),
             Err(SimpleDnsError::InvalidServiceName)
         );
     }
@@ -1303,53 +1440,51 @@ mod tests {
     #[test]
     fn service_name_valid() {
         // RFC 6763 section 4.1.2: <sn>._tcp|_udp.<domain>
-        assert!(Name::new_unchecked("_http._tcp.local").is_valid_service_name());
-        assert!(Name::new_unchecked("_http._udp.local").is_valid_service_name());
-        assert!(Name::new_unchecked("_http._tcp.local.").is_valid_service_name());
-        assert!(Name::new_unchecked("_ipp-tls._tcp.example.com").is_valid_service_name());
-        assert!(Name::new_unchecked("_9p._tcp.local").is_valid_service_name());
+        assert!(mdns("_http._tcp.local").is_valid_service_name());
+        assert!(mdns("_http._udp.local").is_valid_service_name());
+        assert!(mdns("_http._tcp.local.").is_valid_service_name());
+        assert!(mdns("_ipp-tls._tcp.example.com").is_valid_service_name());
+        assert!(mdns("_9p._tcp.local").is_valid_service_name());
     }
 
     #[test]
     fn service_name_transport_is_case_insensitive() {
         // RFC 1035 section 2.3.3 / RFC 4343: comparison is case-insensitive
-        assert!(Name::new_unchecked("_HTTP._TCP.local").is_valid_service_name());
-        assert!(Name::new_unchecked("_http._Udp.local").is_valid_service_name());
+        assert!(mdns("_HTTP._TCP.local").is_valid_service_name());
+        assert!(mdns("_http._Udp.local").is_valid_service_name());
     }
 
     #[test]
     fn service_name_invalid() {
-        assert!(!Name::new_unchecked("").is_valid_service_name());
+        assert!(!mdns("").is_valid_service_name());
         // missing underscore on the service label
-        assert!(!Name::new_unchecked("http._tcp.local").is_valid_service_name());
+        assert!(!mdns("http._tcp.local").is_valid_service_name());
         // transport label must be _tcp or _udp
-        assert!(!Name::new_unchecked("_http._ftp.local").is_valid_service_name());
-        assert!(!Name::new_unchecked("_http.tcp.local").is_valid_service_name());
-        assert!(!Name::new_unchecked("_http.local").is_valid_service_name());
+        assert!(!mdns("_http._ftp.local").is_valid_service_name());
+        assert!(!mdns("_http.tcp.local").is_valid_service_name());
+        assert!(!mdns("_http.local").is_valid_service_name());
         // the <Service> portion is a pair of labels
-        assert!(!Name::new_unchecked("_http").is_valid_service_name());
+        assert!(!mdns("_http").is_valid_service_name());
         // service name syntax (RFC 6335)
-        assert!(!Name::new_unchecked("_123._tcp.local").is_valid_service_name());
-        assert!(!Name::new_unchecked("_a--b._tcp.local").is_valid_service_name());
-        assert!(!Name::new_unchecked("_-a._tcp.local").is_valid_service_name());
-        assert!(!Name::new_unchecked("_abcdefghijklmnop._tcp.local").is_valid_service_name());
+        assert!(!mdns("_123._tcp.local").is_valid_service_name());
+        assert!(!mdns("_a--b._tcp.local").is_valid_service_name());
+        assert!(!mdns("_-a._tcp.local").is_valid_service_name());
+        assert!(!mdns("_abcdefghijklmnop._tcp.local").is_valid_service_name());
         // invalid domain label
-        assert!(!Name::new_unchecked("_http._tcp.-bad.local").is_valid_service_name());
+        assert!(!mdns("_http._tcp.-bad.local").is_valid_service_name());
     }
 
     #[test]
     fn instance_name_valid() {
         // RFC 6763 section 4.3: <Instance>.<sn>._tcp|_udp.<domain>
-        assert!(Name::new_unchecked("printer._ipp._tcp.local").is_valid_instance_name());
-        assert!(Name::new_unchecked("My Printer._ipp._tcp.local").is_valid_instance_name());
-        assert!(Name::new_unchecked("My Printer._ipp._tcp.local.").is_valid_instance_name());
-        assert!(
-            Name::new_unchecked("Stuart's Test Server._http._tcp.local").is_valid_instance_name()
-        );
-        assert!(Name::new_unchecked("\u{1F5A8} Printer._ipp._udp.local").is_valid_instance_name());
+        assert!(mdns("printer._ipp._tcp.local").is_valid_instance_name());
+        assert!(mdns("My Printer._ipp._tcp.local").is_valid_instance_name());
+        assert!(mdns("My Printer._ipp._tcp.local.").is_valid_instance_name());
+        assert!(mdns("Stuart's Test Server._http._tcp.local").is_valid_instance_name());
+        assert!(mdns("\u{1F5A8} Printer._ipp._udp.local").is_valid_instance_name());
         // dot inside the instance label
-        assert!(Name::new_unchecked(r"My\. Printer._ipp._tcp.local").is_valid_instance_name());
-        assert!(Name::new_with_labels(&[
+        assert!(mdns(r"My\. Printer._ipp._tcp.local").is_valid_instance_name());
+        assert!(mdns_with_labels(&[
             Label::new_unchecked(b"My. Printer".as_slice()),
             Label::new_unchecked(b"_ipp".as_slice()),
             Label::new_unchecked(b"_tcp".as_slice()),
@@ -1360,48 +1495,46 @@ mod tests {
 
     #[test]
     fn instance_name_escaped_dot_keeps_label_count() {
-        let name = Name::new_unchecked(r"a\.b._ipp._tcp.local");
-        assert_eq!(4, name.get_labels().len());
+        let name = mdns(r"a\.b._ipp._tcp.local");
+        assert_eq!(4, name.as_name().get_labels().len());
         assert!(name.is_valid_instance_name());
 
         // unescaped, the same text is five labels and the service pair is misplaced
-        let name = Name::new_unchecked("a.b._ipp._tcp.local");
-        assert_eq!(5, name.get_labels().len());
+        let name = mdns("a.b._ipp._tcp.local");
+        assert_eq!(5, name.as_name().get_labels().len());
         assert!(!name.is_valid_instance_name());
     }
 
     #[test]
     fn instance_name_invalid() {
-        assert!(!Name::new_unchecked("").is_valid_instance_name());
+        assert!(!mdns("").is_valid_instance_name());
         // missing instance label: `_ipp` is taken as the instance, so the pair is wrong
-        assert!(!Name::new_unchecked("_ipp._tcp.local").is_valid_instance_name());
-        assert!(!Name::new_unchecked("My Printer._ipp._ftp.local").is_valid_instance_name());
-        assert!(!Name::new_unchecked("My Printer.ipp._tcp.local").is_valid_instance_name());
-        assert!(!Name::new_unchecked("My Printer._123._tcp.local").is_valid_instance_name());
+        assert!(!mdns("_ipp._tcp.local").is_valid_instance_name());
+        assert!(!mdns("My Printer._ipp._ftp.local").is_valid_instance_name());
+        assert!(!mdns("My Printer.ipp._tcp.local").is_valid_instance_name());
+        assert!(!mdns("My Printer._123._tcp.local").is_valid_instance_name());
         // the <Service> pair is required
-        assert!(!Name::new_unchecked("My Printer").is_valid_instance_name());
-        assert!(!Name::new_unchecked("My Printer._ipp").is_valid_instance_name());
+        assert!(!mdns("My Printer").is_valid_instance_name());
+        assert!(!mdns("My Printer._ipp").is_valid_instance_name());
         // instance label longer than 63 octets
         let long = format!("{}._ipp._tcp.local", "a".repeat(64));
-        assert!(!Name::new_unchecked(&long).is_valid_instance_name());
+        assert!(!mdns(&long).is_valid_instance_name());
     }
 
     #[test]
     fn sub_type_name_valid() {
         // RFC 6763 section 7.1: <Subtype>._sub.<Service>.<Domain>
-        assert!(Name::new_unchecked("_printer._sub._http._tcp.local").is_valid_sub_type_name());
-        assert!(Name::new_unchecked("_printer._sub._http._udp.local.").is_valid_sub_type_name());
+        assert!(mdns("_printer._sub._http._tcp.local").is_valid_sub_type_name());
+        assert!(mdns("_printer._sub._http._udp.local.").is_valid_sub_type_name());
     }
 
     #[test]
     fn sub_type_name_allows_arbitrary_label() {
         // subtype strings are not required to begin with an underscore and
         // may be constructed using arbitrary 8-bit data values
-        assert!(Name::new_unchecked("printer._sub._http._tcp.local").is_valid_sub_type_name());
-        assert!(
-            Name::new_unchecked("The Music Store._sub._http._tcp.local").is_valid_sub_type_name()
-        );
-        assert!(Name::new_with_labels(&[
+        assert!(mdns("printer._sub._http._tcp.local").is_valid_sub_type_name());
+        assert!(mdns("The Music Store._sub._http._tcp.local").is_valid_sub_type_name());
+        assert!(mdns_with_labels(&[
             Label::new_unchecked(b"a.b\xff".as_slice()),
             Label::new_unchecked(b"_sub".as_slice()),
             Label::new_unchecked(b"_http".as_slice()),
@@ -1413,17 +1546,17 @@ mod tests {
 
     #[test]
     fn sub_type_name_invalid() {
-        assert!(!Name::new_unchecked("").is_valid_sub_type_name());
+        assert!(!mdns("").is_valid_sub_type_name());
         // `_sub` marker is required
-        assert!(!Name::new_unchecked("_printer._http._tcp.local").is_valid_sub_type_name());
-        assert!(!Name::new_unchecked("_printer._subx._http._tcp.local").is_valid_sub_type_name());
+        assert!(!mdns("_printer._http._tcp.local").is_valid_sub_type_name());
+        assert!(!mdns("_printer._subx._http._tcp.local").is_valid_sub_type_name());
         // the service must still be valid
-        assert!(!Name::new_unchecked("_printer._sub.http._tcp.local").is_valid_sub_type_name());
-        assert!(!Name::new_unchecked("_printer._sub._http._ftp.local").is_valid_sub_type_name());
-        assert!(!Name::new_unchecked("_printer._sub._123._tcp.local").is_valid_sub_type_name());
+        assert!(!mdns("_printer._sub.http._tcp.local").is_valid_sub_type_name());
+        assert!(!mdns("_printer._sub._http._ftp.local").is_valid_sub_type_name());
+        assert!(!mdns("_printer._sub._123._tcp.local").is_valid_sub_type_name());
         // missing service pair
-        assert!(!Name::new_unchecked("_printer._sub").is_valid_sub_type_name());
-        assert!(!Name::new_unchecked("_printer").is_valid_sub_type_name());
+        assert!(!mdns("_printer._sub").is_valid_sub_type_name());
+        assert!(!mdns("_printer").is_valid_sub_type_name());
     }
 
     #[test]
@@ -1434,5 +1567,45 @@ mod tests {
         assert!(Name::new_unchecked(&label)
             .write_to(&mut out, &Default::default())
             .is_err());
+    }
+
+    #[test]
+    fn get_service_name_strips_instance_and_sub_type() {
+        for text in [
+            "_ipp._tcp.local",
+            "printer._ipp._tcp.local",
+            "printer._sub._ipp._tcp.local",
+            "_tcp._ipp._tcp.local",
+        ] {
+            let name = MdnsName::new(text).unwrap();
+            assert_eq!(mdns("_ipp._tcp.local"), name.get_service_name().unwrap());
+        }
+
+        // the service name is not checked against RFC 6335
+        assert_eq!(
+            mdns("_my_service._tcp.local"),
+            mdns("a._my_service._tcp.local").get_service_name().unwrap()
+        );
+
+        assert!(mdns("host.local").get_service_name().is_none());
+        assert!(mdns("").get_service_name().is_none());
+    }
+
+    #[test]
+    fn mdns_name_from_name_checks_limits() {
+        let text = name_text(62);
+        assert!(MdnsName::try_from(Name::new_unchecked(&text)).is_ok());
+
+        let text = name_text(63);
+        assert_eq!(
+            MdnsName::try_from(Name::new_unchecked(&text)),
+            Err(SimpleDnsError::InvalidServiceName)
+        );
+
+        let name = Name::new_with_labels(&[Label::new_unchecked(b"\xff".as_slice())]);
+        assert!(matches!(
+            MdnsName::try_from(name),
+            Err(SimpleDnsError::InvalidUtf8String(_))
+        ));
     }
 }

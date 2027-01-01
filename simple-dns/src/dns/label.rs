@@ -151,7 +151,7 @@ impl<'a> Label<'a> {
     /// end with a hyphen and has no adjacent hyphens.
     ///
     /// This only checks the service name. The `_tcp` or `_udp` label that follows it is checked
-    /// by [`Name::is_valid_service_name`](crate::Name::is_valid_service_name).
+    /// by [`MdnsName::is_valid_service_name`](crate::MdnsName::is_valid_service_name).
     ///
     /// ```
     /// # use simple_dns::Label;

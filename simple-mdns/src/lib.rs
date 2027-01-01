@@ -512,15 +512,11 @@ mod tests {
             .with_socket_address("127.0.0.1:8080".parse().unwrap());
 
         let instance_full_name = format!("{}.{service_name}", info.escaped_instance_name());
-        let instance_full_name = Name::new_unchecked(&instance_full_name);
+        let instance_name = simple_dns::MdnsName::new_instance_name(&instance_full_name).unwrap();
 
-        let resources = resource_record_manager::service_discovery_resource_manager(
-            &service_name,
-            &instance_full_name,
-            300,
-            info,
-        )
-        .expect("failed to create resource manager");
+        let resources =
+            resource_record_manager::service_discovery_resource_manager(&instance_name, 300, info)
+                .expect("failed to create resource manager");
 
         let mut packet = Packet::new_query(1);
         packet.questions.push(Question::new(
