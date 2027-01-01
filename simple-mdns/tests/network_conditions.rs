@@ -1,10 +1,18 @@
 //! Each test changes the network, so it runs again inside its own network namespace. They are
 //! skipped if unprivileged namespaces are not available
-#![cfg(all(target_os = "linux", feature = "async-tokio"))]
+#![cfg(all(target_os = "linux", feature = "async-tokio", feature = "sync"))]
 
-use std::{process::Command, time::Duration};
+use std::{
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    process::Command,
+    time::{Duration, Instant},
+};
 
-use simple_mdns::{async_discovery::ServiceDiscovery, InstanceInformation, SimpleMdnsError};
+use simple_dns::{rdata::RData, rdata::SRV, Name, Packet, PacketFlag, ResourceRecord, CLASS};
+use simple_mdns::{
+    async_discovery::ServiceDiscovery, sync_discovery, InstanceInformation, SimpleMdnsError,
+};
+use socket2::{Domain, Socket, Type};
 
 const IN_NAMESPACE: &str = "SIMPLE_MDNS_TEST_NAMESPACE";
 
@@ -82,4 +90,98 @@ async fn discovery_starts_when_the_network_becomes_available() {
 
     assert_eq!(1, a.get_known_services().await.len());
     assert_eq!(1, b.get_known_services().await.len());
+}
+
+const MULTICAST: &str = "224.0.0.251:5353";
+
+/// A socket that receives everything sent to the multicast group
+fn observer() -> UdpSocket {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+    socket.set_reuse_address(true).unwrap();
+    socket.set_reuse_port(true).unwrap();
+    let address: SocketAddr = MULTICAST.parse().unwrap();
+    socket.bind(&address.into()).unwrap();
+    socket
+        .join_multicast_v4(&Ipv4Addr::new(224, 0, 0, 251), &Ipv4Addr::UNSPECIFIED)
+        .unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    socket.into()
+}
+
+fn count_queries(socket: &UdpSocket, during: Duration) -> usize {
+    let end = Instant::now() + during;
+    let mut buffer = [0u8; 9000];
+    let mut queries = 0;
+    while Instant::now() < end {
+        if let Ok((count, _)) = socket.recv_from(&mut buffer) {
+            let packet = Packet::parse(&buffer[..count]).unwrap();
+            queries += usize::from(!packet.has_flags(PacketFlag::RESPONSE));
+        }
+    }
+
+    queries
+}
+
+/// Announces a peer that expires shortly after
+fn announce_peer(socket: &UdpSocket, service: &str) {
+    let name = format!("peer.{service}");
+    let name = Name::new_unchecked(&name);
+    let srv = SRV {
+        port: 8080,
+        priority: 0,
+        weight: 0,
+        target: name.clone(),
+    };
+    let mut packet = Packet::new_reply(0);
+    packet.answers.push(ResourceRecord::new(
+        name.clone(),
+        CLASS::IN,
+        2,
+        RData::SRV(srv),
+    ));
+    socket
+        .send_to(&packet.build_bytes_vec().unwrap(), MULTICAST)
+        .unwrap();
+}
+
+/// The queries are sent with an increasing interval, which starts again when a peer is lost
+fn assert_periodic_queries(observer: &UdpSocket, service: &str) {
+    // At 0, 1 and 3 seconds
+    assert!(count_queries(observer, Duration::from_millis(4500)) >= 3);
+
+    // The next ones are at 7, 15 and 31 seconds
+    count_queries(observer, Duration::from_millis(11500));
+    announce_peer(observer, service);
+    // The refresh of the peer alone sends at most two queries
+    assert!(count_queries(observer, Duration::from_secs(11)) >= 4);
+}
+
+#[test]
+fn sync_discovery_keeps_querying() {
+    if !in_own_namespace("sync_discovery_keeps_querying") {
+        return;
+    }
+
+    add_network();
+    let observer = observer();
+    let service = "_syncquery._tcp.local";
+    let _discovery = sync_discovery::ServiceDiscovery::new(instance("a"), service, 60).unwrap();
+    assert_periodic_queries(&observer, service);
+}
+
+#[test]
+fn async_discovery_keeps_querying() {
+    if !in_own_namespace("async_discovery_keeps_querying") {
+        return;
+    }
+
+    add_network();
+    let observer = observer();
+    let service = "_asyncquery._tcp.local";
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let _discovery = ServiceDiscovery::new(instance("a"), service, 60).unwrap();
+    assert_periodic_queries(&observer, service);
 }

@@ -12,7 +12,7 @@ use tokio::{
 use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use crate::{
-    backoff::{Backoff, MAX_RETRY_INTERVAL},
+    backoff::{Backoff, MAX_QUERY_INTERVAL, MAX_RETRY_INTERVAL},
     query_collector::QueryCollector,
     resource_record_manager::{
         service_discovery_resource_manager, DomainResourceFilter, ResourceRecordManager,
@@ -180,7 +180,7 @@ impl ServiceDiscoveryExecutor {
         let now = std::time::Instant::now();
         let mut recv_socket = None;
         let mut join_schedule = Backoff::new(MAX_RETRY_INTERVAL, now);
-        let mut query_schedule = Some(Backoff::new(MAX_RETRY_INTERVAL, now));
+        let mut query_schedule = Backoff::new(MAX_QUERY_INTERVAL, now);
         // The initial announcements are lost if anything fails
         let mut announce_again = false;
 
@@ -198,30 +198,28 @@ impl ServiceDiscoveryExecutor {
                 }
             }
 
-            if let Some(schedule) = query_schedule
-                .as_mut()
-                .filter(|schedule| recv_socket.is_some() && schedule.is_due(now))
-            {
+            // Peers that were missed, or lost, are found again by querying periodically
+            if recv_socket.is_some() && query_schedule.is_due(now) {
                 match self.query_service_instances().await {
                     Ok(()) => {
-                        query_schedule = None;
+                        query_schedule.advance(now);
                         if announce_again {
+                            announce_again = false;
                             self.announce_again().await;
                         }
                     }
                     Err(err) => {
                         log::error!("There was an error querying service instances. {err}");
                         announce_again = true;
-                        schedule.advance(now);
+                        query_schedule.advance_after_failure(now);
                     }
                 }
             }
 
-            let retry_at = match recv_socket {
-                None => Some(join_schedule.deadline()),
-                Some(_) => query_schedule.as_ref().map(Backoff::deadline),
-            }
-            .map(Instant::from_std);
+            let retry_at = Instant::from_std(match recv_socket {
+                None => join_schedule.deadline(),
+                Some(_) => query_schedule.deadline(),
+            });
 
             for (addr, query) in collector.take_due(std::time::Instant::now()) {
                 if let Err(err) = self.send_reply(query, addr).await {
@@ -243,10 +241,12 @@ impl ServiceDiscoveryExecutor {
                 }
                 // The expression is evaluated even when the branch is disabled
                 _ = sleep_until(reply_deadline.unwrap_or_else(Instant::now)), if reply_deadline.is_some() => {}
-                _ = sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => {}
+                _ = sleep_until(retry_at) => {}
                 _ = sleep_until(next_expiration) => {
-                    if let Ok(new_expiration) = self.refresh_known_instances().await {
-                        next_expiration = new_expiration;
+                    let (new_expiration, expired) = self.refresh_known_instances().await;
+                    next_expiration = new_expiration;
+                    if expired {
+                        query_schedule.reset(std::time::Instant::now());
                     }
                 }
                 cache_flush = advertise.recv() => {
@@ -279,15 +279,16 @@ impl ServiceDiscoveryExecutor {
         }
     }
 
-    async fn refresh_known_instances(&self) -> std::io::Result<Instant> {
+    /// Returns when to run again, and whether any cached record expired
+    async fn refresh_known_instances(&self) -> (Instant, bool) {
         log::info!("Refreshing known services");
         let now = Instant::now();
-        let next_expiration = self
+        let (next_expiration, expired) = self
             .resource_manager
             .write()
             .await
-            .refresh_and_remove_expired()
-            .map(Instant::from_std);
+            .refresh_and_remove_expired();
+        let next_expiration = next_expiration.map(Instant::from_std);
 
         log::trace!("next expiration: {:?}", next_expiration);
         if let Some(expiration) = next_expiration {
@@ -296,11 +297,11 @@ impl ServiceDiscoveryExecutor {
                     log::error!("There was an error querying service instances. {err}");
                 }
             } else {
-                return Ok(expiration);
+                return (expiration, expired);
             }
         }
 
-        Ok(now + Duration::from_secs(5))
+        (now + Duration::from_secs(5), expired)
     }
 
     async fn process_packet(

@@ -188,13 +188,15 @@ impl<'a> ResourceRecordManager<'a> {
         self.cached = Default::default();
     }
 
-    pub fn remove_expired(&mut self) {
+    /// Returns true if any record was removed
+    pub fn remove_expired(&mut self) -> bool {
         let expired: Vec<_> = self
             .cached
             .iter()
             .filter(|(_, resources)| resources.values().any(ExpirationInfo::is_expired))
             .map(|(key, _)| key.clone())
             .collect();
+        let removed = !expired.is_empty();
 
         for key in expired {
             let Some(resources) = self.cached.get_mut(&key) else {
@@ -207,16 +209,19 @@ impl<'a> ResourceRecordManager<'a> {
                 self.cached.remove(&key);
             }
         }
+
+        removed
     }
 
-    /// Returns the next refresh, then removes the expired records.
+    /// Returns the next refresh, then removes the expired records. The flag is true if any was
+    /// removed.
     ///
     /// The order matters, a record that expired since the previous call still asks for a refresh
     /// before it is removed
-    pub fn refresh_and_remove_expired(&mut self) -> Option<Instant> {
+    pub fn refresh_and_remove_expired(&mut self) -> (Option<Instant>, bool) {
         let next_refresh = self.get_next_refresh();
-        self.remove_expired();
-        next_refresh
+        let removed = self.remove_expired();
+        (next_refresh, removed)
     }
 
     pub fn get_next_refresh(&self) -> Option<Instant> {
@@ -819,8 +824,8 @@ mod tests {
         // The record expires without being checked while it was due for a refresh
         std::thread::sleep(Duration::from_millis(1100));
 
-        assert!(resources.refresh_and_remove_expired().is_some());
-        assert!(resources.refresh_and_remove_expired().is_none());
+        assert!(resources.refresh_and_remove_expired().0.is_some());
+        assert!(resources.refresh_and_remove_expired().0.is_none());
     }
 
     #[test]
