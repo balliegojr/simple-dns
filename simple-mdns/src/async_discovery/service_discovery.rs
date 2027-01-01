@@ -12,6 +12,7 @@ use tokio::{
 use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use crate::{
+    backoff::{Backoff, MAX_RETRY_INTERVAL},
     query_collector::QueryCollector,
     resource_record_manager::{
         service_discovery_resource_manager, DomainResourceFilter, ResourceRecordManager,
@@ -19,6 +20,8 @@ use crate::{
     socket_helper::nonblocking,
     InstanceInformation, NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE,
 };
+
+type AnnounceResult = tokio::sync::oneshot::Sender<Result<(), SimpleMdnsError>>;
 
 /// Service Discovery implementation using DNS-SD.
 /// This implementation advertise all the registered addresses, query for the same service on the same network and
@@ -43,7 +46,7 @@ pub struct ServiceDiscovery {
     resource_manager: Arc<RwLock<ResourceRecordManager<'static>>>,
     instance_name: MdnsName<'static>,
 
-    advertise_tx: Sender<(bool, Option<tokio::sync::oneshot::Sender<()>>)>,
+    advertise_tx: Sender<(bool, Option<AnnounceResult>)>,
 }
 impl ServiceDiscovery {
     /// Creates a new ServiceDiscovery by providing `instance_information`, `service_name`, `resource ttl`. The service will be created using IPV4 scope with UNSPECIFIED Interface
@@ -142,7 +145,7 @@ impl ServiceDiscovery {
             .map_err(|_| SimpleMdnsError::ServiceDiscoveryStopped)?;
 
         rx.await
-            .map_err(|_| SimpleMdnsError::ServiceDiscoveryStopped)
+            .map_err(|_| SimpleMdnsError::ServiceDiscoveryStopped)?
     }
 
     /// Return the [`InstanceInformation`] of all known services
@@ -166,19 +169,60 @@ struct ServiceDiscoveryExecutor {
 impl ServiceDiscoveryExecutor {
     async fn execution_loop(
         self,
-        mut advertise: Receiver<(bool, Option<tokio::sync::oneshot::Sender<()>>)>,
+        mut advertise: Receiver<(bool, Option<AnnounceResult>)>,
         mut on_discovery: Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
     ) -> Result<(), SimpleMdnsError> {
-        let recv_socket =
-            crate::socket_helper::join_multicast(self.network_scope).and_then(nonblocking)?;
-
         let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
         let mut collector = QueryCollector::default();
         let mut next_expiration = Instant::now() + Duration::from_secs(5);
 
-        self.query_service_instances().await?;
+        // The network may not be ready yet, so joining the group and the first query are retried
+        let now = std::time::Instant::now();
+        let mut recv_socket = None;
+        let mut join_schedule = Backoff::new(MAX_RETRY_INTERVAL, now);
+        let mut query_schedule = Some(Backoff::new(MAX_RETRY_INTERVAL, now));
+        // The initial announcements are lost if anything fails
+        let mut announce_again = false;
 
         loop {
+            let now = std::time::Instant::now();
+            if recv_socket.is_none() && join_schedule.is_due(now) {
+                match crate::socket_helper::join_multicast(self.network_scope).and_then(nonblocking)
+                {
+                    Ok(socket) => recv_socket = Some(socket),
+                    Err(err) => {
+                        log::error!("Failed to join the multicast group {err}");
+                        announce_again = true;
+                        join_schedule.advance(now);
+                    }
+                }
+            }
+
+            if let Some(schedule) = query_schedule
+                .as_mut()
+                .filter(|schedule| recv_socket.is_some() && schedule.is_due(now))
+            {
+                match self.query_service_instances().await {
+                    Ok(()) => {
+                        query_schedule = None;
+                        if announce_again {
+                            self.announce_again().await;
+                        }
+                    }
+                    Err(err) => {
+                        log::error!("There was an error querying service instances. {err}");
+                        announce_again = true;
+                        schedule.advance(now);
+                    }
+                }
+            }
+
+            let retry_at = match recv_socket {
+                None => Some(join_schedule.deadline()),
+                Some(_) => query_schedule.as_ref().map(Backoff::deadline),
+            }
+            .map(Instant::from_std);
+
             for (addr, query) in collector.take_due(std::time::Instant::now()) {
                 if let Err(err) = self.send_reply(query, addr).await {
                     log::error!("Failed to send reply {err}");
@@ -187,7 +231,7 @@ impl ServiceDiscoveryExecutor {
             let reply_deadline = collector.next_deadline().map(Instant::from_std);
 
             select! {
-                packet = recv_socket.recv_from(&mut recv_buffer) => {
+                packet = receive(recv_socket.as_ref(), &mut recv_buffer) => {
                     match packet {
                         Ok((count, addr)) => {
                             if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut on_discovery).await {
@@ -199,6 +243,7 @@ impl ServiceDiscoveryExecutor {
                 }
                 // The expression is evaluated even when the branch is disabled
                 _ = sleep_until(reply_deadline.unwrap_or_else(Instant::now)), if reply_deadline.is_some() => {}
+                _ = sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => {}
                 _ = sleep_until(next_expiration) => {
                     if let Ok(new_expiration) = self.refresh_known_instances().await {
                         next_expiration = new_expiration;
@@ -207,16 +252,16 @@ impl ServiceDiscoveryExecutor {
                 cache_flush = advertise.recv() => {
                     match cache_flush {
                         Some((cache_flush, notify)) => {
-                            match self.advertise_service(cache_flush).await {
-                                Err(err) => log::error!("Failed to advertise service {err}"),
-                                Ok(()) => {
-                                    if cache_flush {
-                                        self.resource_manager.write().await.clear_authoritative();
-                                    }
-                                    if let Some(notify) = notify {
-                                        let _ = notify.send(());
-                                    }
-                                }
+                            let result = self.advertise_service(cache_flush).await;
+                            if let Err(err) = &result {
+                                log::error!("Failed to advertise service {err}");
+                            }
+                            // The service is removed even if the goodbye could not be sent
+                            if cache_flush {
+                                self.resource_manager.write().await.clear_authoritative();
+                            }
+                            if let Some(notify) = notify {
+                                let _ = notify.send(result);
                             }
                         }
                         None => {
@@ -225,6 +270,12 @@ impl ServiceDiscoveryExecutor {
                     }
                 }
             };
+        }
+    }
+
+    async fn announce_again(&self) {
+        if let Err(err) = self.advertise_service(false).await {
+            log::error!("Failed to advertise service {err}");
         }
     }
 
@@ -391,6 +442,17 @@ impl ServiceDiscoveryExecutor {
     }
 }
 
+/// Never returns while there is no socket
+async fn receive(
+    socket: Option<&UdpSocket>,
+    buffer: &mut [u8],
+) -> std::io::Result<(usize, SocketAddr)> {
+    match socket {
+        Some(socket) => socket.recv_from(buffer).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn add_response_to_resources(
     packet: Packet<'_>,
     instance_name: &MdnsName<'_>,
@@ -418,9 +480,10 @@ async fn add_response_to_resources(
     // The channel can be full, and its receiver may need the resources before it reads the next
     // item, so the lock can't be held here
     if let (Some(channel), Some(instance_information)) = (&on_discovery, instance_information)
-        && channel.send(instance_information).await.is_err() {
-            *on_discovery = None
-        }
+        && channel.send(instance_information).await.is_err()
+    {
+        *on_discovery = None
+    }
 }
 
 #[cfg(test)]
