@@ -1,4 +1,4 @@
-use simple_dns::{rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TYPE};
+use simple_dns::{rdata::RData, MdnsName, Packet, Question, WritingOptions, CLASS, TYPE};
 use tokio::{
     net::UdpSocket,
     select, spawn,
@@ -41,7 +41,7 @@ use crate::{
 /// ```
 pub struct ServiceDiscovery {
     resource_manager: Arc<RwLock<ResourceRecordManager<'static>>>,
-    service_name: Name<'static>,
+    instance_name: MdnsName<'static>,
 
     advertise_tx: Sender<(bool, Option<tokio::sync::oneshot::Sender<()>>)>,
 }
@@ -82,20 +82,14 @@ impl ServiceDiscovery {
             "{}.{service_name}",
             instance_information.escaped_instance_name()
         );
-        let instance_full_name = Name::new(&instance_full_name)?.into_owned();
-        let service_name = Name::new(service_name)?.into_owned();
+        let instance_name = MdnsName::new(&instance_full_name)?.into_owned();
 
-        let resource_manager = service_discovery_resource_manager(
-            &service_name,
-            &instance_full_name,
-            resource_ttl,
-            instance_information,
-        )?;
+        let resource_manager =
+            service_discovery_resource_manager(&instance_name, resource_ttl, instance_information)?;
 
         let resource_manager = Arc::new(RwLock::new(resource_manager));
         let service_discovery = ServiceDiscoveryExecutor {
-            instance_name: instance_full_name,
-            service_name: service_name.clone(),
+            instance_name: instance_name.clone(),
             resource_manager: resource_manager.clone(),
             sender_socket: crate::socket_helper::sender_socket(network_scope.is_v4())
                 .and_then(nonblocking)?,
@@ -121,7 +115,7 @@ impl ServiceDiscovery {
 
         Ok(Self {
             resource_manager,
-            service_name,
+            instance_name,
             advertise_tx,
         })
     }
@@ -153,16 +147,17 @@ impl ServiceDiscovery {
 
     /// Return the [`InstanceInformation`] of all known services
     pub async fn get_known_services(&self) -> HashSet<InstanceInformation> {
-        self.resource_manager
-            .read()
-            .await
-            .get_known_instances(&self.service_name)
+        self.resource_manager.read().await.get_known_instances(
+            self.instance_name
+                .get_service_name()
+                .expect("invalid instance name")
+                .as_ref(),
+        )
     }
 }
 
 struct ServiceDiscoveryExecutor {
-    instance_name: Name<'static>,
-    service_name: Name<'static>,
+    instance_name: MdnsName<'static>,
     resource_manager: Arc<RwLock<ResourceRecordManager<'static>>>,
     sender_socket: UdpSocket,
     network_scope: NetworkScope,
@@ -273,7 +268,6 @@ impl ServiceDiscoveryExecutor {
             log::trace!("received response packet {}", packet.id());
             add_response_to_resources(
                 packet,
-                &self.service_name,
                 &self.instance_name,
                 &self.resource_manager,
                 on_discovery,
@@ -320,7 +314,7 @@ impl ServiceDiscoveryExecutor {
 
         // FIXME: include only the resources with appropriate network scope
         for d_resources in resource_manager.get_domain_resources(
-            &self.service_name,
+            self.instance_name.get_service_name().unwrap().as_ref(),
             DomainResourceFilter::authoritative(true),
         ) {
             if cache_flush {
@@ -372,8 +366,15 @@ impl ServiceDiscoveryExecutor {
         log::trace!("probing service instances");
         let mut packet = Packet::new_query(0);
         // RFC 6763 §4 — discover service instances via PTR query on the service type name
+        let service_name = self
+            .instance_name
+            .get_service_name()
+            .unwrap()
+            .as_name()
+            .into_owned();
+
         packet.questions.push(Question::new(
-            self.service_name.clone(),
+            service_name,
             TYPE::PTR.into(),
             CLASS::IN.into(),
             false,
@@ -392,18 +393,20 @@ impl ServiceDiscoveryExecutor {
 
 async fn add_response_to_resources(
     packet: Packet<'_>,
-    service_name: &Name<'_>,
-    full_name: &Name<'_>,
+    instance_name: &MdnsName<'_>,
     resource_manager: &RwLock<ResourceRecordManager<'static>>,
     on_discovery: &mut Option<tokio::sync::mpsc::Sender<InstanceInformation>>,
 ) {
     let instance_information = {
         let mut resource_manager = resource_manager.write().await;
-        let resources = resource_manager.filter_service_records(packet, service_name, full_name);
+        let resources = resource_manager.filter_service_records(packet, instance_name);
 
         // A TTL of zero announces that the record is gone
         let instance_information = on_discovery.as_ref().and_then(|_| {
-            InstanceInformation::from_records(service_name, resources.iter().filter(|r| r.ttl > 0))
+            InstanceInformation::from_records(
+                instance_name.get_service_name().unwrap().as_ref(),
+                resources.iter().filter(|r| r.ttl > 0),
+            )
         });
 
         for resource in resources {
@@ -425,10 +428,10 @@ async fn add_response_to_resources(
 mod tests {
     use super::*;
     use crate::conversion_utils::socket_addr_to_srv_and_address;
+    use simple_dns::Name;
 
     #[tokio::test]
     async fn resources_are_available_while_the_channel_is_full() {
-        let service_name = Name::new_unchecked("_srv._tcp.local");
         let instance_name = Name::new_unchecked("other._srv._tcp.local");
         let resource_manager = Arc::new(RwLock::new(ResourceRecordManager::new()));
 
@@ -446,15 +449,8 @@ mod tests {
         let task = tokio::spawn({
             let resource_manager = resource_manager.clone();
             async move {
-                let full_name = Name::new_unchecked("own._srv._tcp.local");
-                add_response_to_resources(
-                    packet,
-                    &service_name,
-                    &full_name,
-                    &resource_manager,
-                    &mut Some(tx),
-                )
-                .await
+                let own_name = MdnsName::new_instance_name("own._srv._tcp.local").unwrap();
+                add_response_to_resources(packet, &own_name, &resource_manager, &mut Some(tx)).await
             }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;

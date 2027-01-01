@@ -1,4 +1,4 @@
-use simple_dns::{rdata::RData, Name, Packet, Question, WritingOptions, CLASS, TYPE};
+use simple_dns::{rdata::RData, MdnsName, Packet, Question, WritingOptions, CLASS, TYPE};
 
 use std::{
     collections::HashSet,
@@ -37,8 +37,7 @@ use crate::{
 ///
 /// ```
 pub struct ServiceDiscovery {
-    instance_name: Name<'static>,
-    service_name: Name<'static>,
+    instance_name: MdnsName<'static>,
     resource_manager: Arc<RwLock<ResourceRecordManager<'static>>>,
     sender_socket: UdpSocket,
     network_scope: NetworkScope,
@@ -81,19 +80,13 @@ impl ServiceDiscovery {
             "{}.{service_name}",
             instance_information.escaped_instance_name()
         );
-        let instance_full_name = Name::new_mdns(&instance_full_name)?.into_owned();
-        let service_name = Name::new_mdns(service_name)?.into_owned();
+        let instance_name = MdnsName::new(&instance_full_name)?.into_owned();
 
-        let resource_manager = service_discovery_resource_manager(
-            &service_name,
-            &instance_full_name,
-            resource_ttl,
-            instance_information,
-        )?;
+        let resource_manager =
+            service_discovery_resource_manager(&instance_name, resource_ttl, instance_information)?;
 
         let service_discovery = Self {
-            instance_name: instance_full_name,
-            service_name,
+            instance_name,
             resource_manager: Arc::new(RwLock::new(resource_manager)),
             sender_socket: crate::socket_helper::sender_socket(network_scope.is_v4())?,
             network_scope,
@@ -104,7 +97,7 @@ impl ServiceDiscovery {
         service_discovery.announce(false);
 
         if let Err(err) = query_service_instances(
-            service_discovery.service_name.clone(),
+            &service_discovery.instance_name,
             &service_discovery.sender_socket,
             &service_discovery.network_scope.socket_address(),
         ) {
@@ -123,14 +116,16 @@ impl ServiceDiscovery {
 
     /// Return the [`InstanceInformation`] of all known services
     pub fn get_known_services(&self) -> HashSet<InstanceInformation> {
-        self.resource_manager
-            .read()
-            .unwrap()
-            .get_known_instances(&self.service_name)
+        self.resource_manager.read().unwrap().get_known_instances(
+            self.instance_name
+                .get_service_name()
+                .expect("invalid instance name")
+                .as_ref(),
+        )
     }
 
     fn refresh_known_instances(&self) -> std::io::Result<()> {
-        let service_name = self.service_name.clone();
+        let instance_name = self.instance_name.clone();
         let resource_manager = self.resource_manager.clone();
 
         let sender = self.sender_socket.try_clone()?;
@@ -148,8 +143,7 @@ impl ServiceDiscovery {
             match next_expiration {
                 Some(expiration) => {
                     if expiration <= now {
-                        if let Err(err) =
-                            query_service_instances(service_name.clone(), &sender, &address)
+                        if let Err(err) = query_service_instances(&instance_name, &sender, &address)
                         {
                             log::error!("There was an error querying service instances. {err}");
                         }
@@ -179,7 +173,10 @@ impl ServiceDiscovery {
         let mut additional_records = HashSet::new();
 
         for d_resources in resource_manager.get_domain_resources(
-            &self.instance_name.clone(),
+            self.instance_name
+                .get_service_name()
+                .expect("invalid instance name")
+                .as_ref(),
             DomainResourceFilter::authoritative(true),
         ) {
             if cache_flush {
@@ -233,8 +230,7 @@ impl ServiceDiscovery {
         &self,
         mut on_discovery: Option<std::sync::mpsc::Sender<InstanceInformation>>,
     ) -> Result<(), SimpleMdnsError> {
-        let service_name = self.service_name.clone();
-        let full_name = self.instance_name.clone();
+        let instance_name = self.instance_name.clone();
         let resources = self.resource_manager.clone();
         let multicast_address = self.network_scope.socket_address();
 
@@ -291,8 +287,7 @@ impl ServiceDiscovery {
                         if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
                             add_response_to_resources(
                                 packet,
-                                &service_name,
-                                &full_name,
+                                &instance_name,
                                 &mut resources.write().unwrap(),
                                 &mut on_discovery,
                             )
@@ -313,12 +308,17 @@ impl ServiceDiscovery {
 }
 
 fn query_service_instances(
-    service_name: Name,
+    instance_name: &MdnsName,
     socket: &UdpSocket,
     address: &SocketAddr,
 ) -> Result<(), Box<dyn Error>> {
     log::trace!("probing service instances");
     let mut packet = Packet::new_query(0);
+    let service_name = instance_name
+        .get_service_name()
+        .expect("invalid instance name")
+        .as_name()
+        .into_owned();
     // RFC 6763 §4 — discover service instances via PTR query on the service type name
     packet.questions.push(Question::new(
         service_name,
@@ -344,19 +344,22 @@ fn send_packet(socket: &UdpSocket, packet_bytes: &[u8], address: &SocketAddr) {
 
 fn add_response_to_resources(
     packet: Packet,
-    service_name: &Name<'_>,
-    full_name: &Name<'_>,
+    instance_name: &MdnsName,
     owned_resources: &mut ResourceRecordManager,
     on_discovery: &mut Option<std::sync::mpsc::Sender<InstanceInformation>>,
 ) {
-    let resources = owned_resources.filter_service_records(packet, service_name, full_name);
+    let resources = owned_resources.filter_service_records(packet, instance_name);
 
     if let Some(channel) = on_discovery {
         // A TTL of zero announces that the record is gone
         let active_resources = resources.iter().filter(|r| r.ttl > 0);
-        if let Some(instance_information) =
-            InstanceInformation::from_records(service_name, active_resources)
-        {
+        if let Some(instance_information) = InstanceInformation::from_records(
+            instance_name
+                .get_service_name()
+                .expect("invalid instance name")
+                .as_ref(),
+            active_resources,
+        ) {
             if channel.send(instance_information).is_err() {
                 *on_discovery = None
             }

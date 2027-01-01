@@ -1,6 +1,6 @@
 use simple_dns::{
     rdata::{RData, A, AFSDB, DNAME, KX, MX, NS, NSEC, PTR, PX, RP, SOA, SRV},
-    Name, Packet, PacketFlag, ParsingOptions, Question, ResourceRecord, SimpleDnsError,
+    MdnsName, Name, Packet, PacketFlag, ParsingOptions, Question, ResourceRecord, SimpleDnsError,
     WritingOptions, CLASS, OPCODE, QCLASS, TYPE,
 };
 
@@ -41,8 +41,8 @@ fn mdns_names_can_be_one_octet_longer() {
     ]
     .join(".");
     assert!(Name::new(&text).is_err());
-    assert!(Name::new_mdns(&text).is_ok());
-    assert!(Name::new_mdns(&format!("{text}d")).is_err());
+    assert!(MdnsName::new(&text).is_ok());
+    assert!(MdnsName::new(&format!("{text}d")).is_err());
 }
 
 /// One record of each type whose names are compressed in mDNS but not necessarily in DNS
@@ -167,7 +167,7 @@ fn mdns_names_must_be_utf8() {
 
     assert!(Name::new(r"\255.local").is_ok());
     assert!(matches!(
-        Name::new_mdns(r"\255.local"),
+        MdnsName::new(r"\255.local"),
         Err(SimpleDnsError::InvalidUtf8String(_))
     ));
 }
