@@ -107,7 +107,7 @@ impl SimpleMdnsResponder {
         shutdown: Option<F>,
     ) -> Result<(), SimpleMdnsError> {
         let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
-        let sender_socket = sender_socket(scope.is_v4()).and_then(nonblocking)?;
+        let sender_socket = sender_socket(scope).and_then(nonblocking)?;
 
         let recv_socket = join_multicast(scope).and_then(nonblocking)?;
         let mut collector = QueryCollector::default();

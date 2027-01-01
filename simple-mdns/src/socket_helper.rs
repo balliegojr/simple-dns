@@ -14,25 +14,26 @@ use crate::{
     NetworkScope,
 };
 
-pub fn sender_socket(ipv4: bool) -> io::Result<UdpSocket> {
-    if ipv4 {
-        let socket = create_socket(Domain::IPV4)?;
-        // RFC 6762 §6: mDNS messages MUST be sent from UDP source port 5353
-        socket.bind(&SockAddr::from(SocketAddr::new(
-            Ipv4Addr::UNSPECIFIED.into(),
-            MULTICAST_PORT,
-        )))?;
-
-        Ok(socket.into())
+/// Creates the socket that sends the messages of `network_scope`, through its interface
+pub fn sender_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
+    let (domain, unspecified) = if network_scope.is_v4() {
+        (Domain::IPV4, IpAddr::from(Ipv4Addr::UNSPECIFIED))
     } else {
-        let socket = create_socket(Domain::IPV6)?;
-        socket.bind(&SockAddr::from(SocketAddr::new(
-            Ipv6Addr::UNSPECIFIED.into(),
-            MULTICAST_PORT,
-        )))?;
+        (Domain::IPV6, IpAddr::from(Ipv6Addr::UNSPECIFIED))
+    };
 
-        Ok(socket.into())
+    let socket = create_socket(domain)?;
+    // Without this the multicast messages leave through the default interface
+    match network_scope {
+        NetworkScope::V4WithInterface(ref interface) => socket.set_multicast_if_v4(interface)?,
+        NetworkScope::V6WithInterface(interface) => socket.set_multicast_if_v6(interface)?,
+        NetworkScope::V4 | NetworkScope::V6 => {}
     }
+
+    // RFC 6762 §6: mDNS messages MUST be sent from UDP source port 5353
+    socket.bind(&SockAddr::from(SocketAddr::new(unspecified, MULTICAST_PORT)))?;
+
+    Ok(socket.into())
 }
 
 pub fn join_multicast(network_scope: NetworkScope) -> io::Result<UdpSocket> {
@@ -115,6 +116,21 @@ fn bind_multicast(socket: Socket, address: &IpAddr, port: u16) -> io::Result<Soc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use socket2::SockRef;
+
+    #[test]
+    fn sender_socket_uses_the_interface_of_the_scope() {
+        let interface = Ipv4Addr::LOCALHOST;
+        let socket = sender_socket(NetworkScope::V4WithInterface(interface)).unwrap();
+        assert_eq!(
+            interface,
+            SockRef::from(&socket).multicast_if_v4().unwrap()
+        );
+
+        // The loopback interface
+        let socket = sender_socket(NetworkScope::V6WithInterface(1)).unwrap();
+        assert_eq!(1, SockRef::from(&socket).multicast_if_v6().unwrap());
+    }
 
     #[test]
     #[cfg(not(target_os = "macos"))]

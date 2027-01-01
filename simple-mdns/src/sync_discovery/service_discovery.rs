@@ -89,7 +89,7 @@ impl ServiceDiscovery {
         let service_discovery = Self {
             instance_name,
             resource_manager: Arc::new(RwLock::new(resource_manager)),
-            sender_socket: crate::socket_helper::sender_socket(network_scope.is_v4())?,
+            sender_socket: crate::socket_helper::sender_socket(network_scope)?,
             network_scope,
         };
 
