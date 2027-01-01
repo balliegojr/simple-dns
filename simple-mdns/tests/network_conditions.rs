@@ -10,7 +10,8 @@ use std::{
 
 use simple_dns::{rdata::RData, rdata::SRV, Name, Packet, PacketFlag, ResourceRecord, CLASS};
 use simple_mdns::{
-    async_discovery::ServiceDiscovery, sync_discovery, InstanceInformation, SimpleMdnsError,
+    async_discovery::ServiceDiscovery, sync_discovery, InstanceInformation, NetworkScope,
+    SimpleMdnsError,
 };
 use socket2::{Domain, Socket, Type};
 
@@ -184,4 +185,34 @@ fn async_discovery_keeps_querying() {
     let _guard = runtime.enter();
     let _discovery = ServiceDiscovery::new(instance("a"), service, 60).unwrap();
     assert_periodic_queries(&observer, service);
+}
+
+#[tokio::test]
+async fn discovery_keeps_running_while_the_channel_is_full() {
+    if !in_own_namespace("discovery_keeps_running_while_the_channel_is_full") {
+        return;
+    }
+
+    add_network();
+    let service = "_full._tcp.local";
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    tx.send(instance("first")).await.unwrap();
+    let mut a = ServiceDiscovery::new_with_scope(
+        instance("a"),
+        service,
+        60,
+        Some(tx),
+        NetworkScope::V4,
+    )
+    .unwrap();
+    sleep(500).await;
+    let _b = ServiceDiscovery::new(instance("b"), service, 60).unwrap();
+    sleep(2000).await;
+
+    let announced = tokio::time::timeout(Duration::from_secs(1), a.announce(false)).await;
+    assert!(matches!(announced, Ok(Ok(()))), "{announced:?}");
+    assert_eq!(1, a.get_known_services().await.len());
+
+    assert_eq!("first", rx.recv().await.unwrap().unescaped_instance_name());
+    assert_eq!("b", rx.recv().await.unwrap().unescaped_instance_name());
 }
