@@ -10,6 +10,8 @@ use simple_dns::{
 
 pub mod conversion_utils;
 
+mod backoff;
+
 mod instance_information;
 pub use instance_information::InstanceInformation;
 
