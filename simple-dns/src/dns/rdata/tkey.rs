@@ -64,8 +64,7 @@ impl<'a> WireWrite<'a> for TKEY<'a> {
         let other_length = u16::try_from(self.other.len())
             .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
 
-        self.algorithm
-            .write_to(out, &options.disable_compression())?;
+        self.algorithm.write_to(out, &options.compression(false))?;
         out.write_all(&self.inception.to_be_bytes())?;
         out.write_all(&self.expiration.to_be_bytes())?;
         out.write_all(&self.mode.to_be_bytes())?;

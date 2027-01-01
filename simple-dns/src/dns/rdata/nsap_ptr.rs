@@ -38,7 +38,7 @@ impl<'a> WireWrite<'a> for NSAP_PTR<'a> {
         out: &mut W,
         options: &WritingOptions,
     ) -> crate::Result<()> {
-        self.0.write_to(out, &options.disable_compression())
+        self.0.write_to(out, &options.compression(false))
     }
 }
 
@@ -89,7 +89,7 @@ mod tests {
         ));
 
         let compressed = packet
-            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .build_bytes_vec_with(WritingOptions::default().compression(true))
             .unwrap();
         assert_eq!(packet.build_bytes_vec().unwrap(), compressed);
     }

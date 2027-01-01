@@ -74,7 +74,7 @@ fn opt_written_by_simple_dns_is_bind9_compatible() {
 
         let plain = packet.build_bytes_vec().unwrap();
         let compressed = packet
-            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .build_bytes_vec_with(WritingOptions::default().compression(true))
             .unwrap();
 
         assert_eq!(expected, parse_edns(&plain));
@@ -117,7 +117,7 @@ fn assert_name_written_in_full(rdata: RData<'static>, text: &str) {
         rdata,
     ));
     let bytes = packet
-        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .build_bytes_vec_with(WritingOptions::default().compression(true))
         .unwrap();
 
     // The owner is a pointer to the question

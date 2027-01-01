@@ -239,7 +239,7 @@ mod tests {
         let bytes = b"\x04_srv\x04_udp\x05local\x00\x00\x01\x80\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff";
         let rr = ResourceRecord::parse(
             &mut BytesBuffer::new(bytes),
-            &mut ParsingOptions::default().mdns(),
+            &mut ParsingOptions::default().mdns(true),
         )
         .unwrap();
 
@@ -284,7 +284,7 @@ mod tests {
         };
 
         assert!(rr
-            .write_to(&mut Plain(&mut out), &WritingOptions::default().mdns())
+            .write_to(&mut Plain(&mut out), &WritingOptions::default().mdns(true))
             .is_ok());
         assert_eq!(
             b"\x04_srv\x04_udp\x05local\x00\x00\x00\x80\x01\x00\x00\x00\x0a\x00\x04\xff\xff\xff\xff",
@@ -405,14 +405,14 @@ mod tests {
 
         // (A) misplaced record: pre-sized Vec cursor
         let mut c = std::io::Cursor::new(vec![0u8; 300]);
-        q.write_to_with(&mut c, WritingOptions::default().with_compression())
+        q.write_to_with(&mut c, WritingOptions::default().compression(true))
             .unwrap();
         assert_eq!(c.into_inner().len(), 300);
 
         // (B) panic: 512-byte slice cursor
         let mut buf = [0u8; 512];
         let mut c = crate::cursor::Cursor::new(&mut buf[..]);
-        q.write_to_with(&mut c, WritingOptions::default().with_compression())
+        q.write_to_with(&mut c, WritingOptions::default().compression(true))
             .unwrap();
     }
 
@@ -443,7 +443,7 @@ mod tests {
         ));
         assert!(packet.build_bytes_vec().is_err());
         assert!(packet
-            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .build_bytes_vec_with(WritingOptions::default().compression(true))
             .is_err());
     }
 

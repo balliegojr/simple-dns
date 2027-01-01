@@ -10,12 +10,10 @@ use simple_dns::{
 fuzz_target!(|data: &[u8]| {
     // fuzzed code goes here
     for mdns in [false, true] {
-        let mut parsing = ParsingOptions::default().with_budget(data.len() * 4);
-        parsing.mdns = mdns;
-        let writing = WritingOptions {
-            mdns,
-            ..Default::default()
-        };
+        let parsing = ParsingOptions::default()
+            .with_budget(data.len() * 4)
+            .mdns(mdns);
+        let writing = WritingOptions::default().mdns(mdns);
 
         let Ok(original) = Packet::parse_with(data, parsing) else {
             continue;
@@ -33,7 +31,7 @@ fuzz_target!(|data: &[u8]| {
         }
 
         let compressed = original
-            .build_bytes_vec_with(writing.with_compression())
+            .build_bytes_vec_with(writing.compression(true))
             .unwrap();
 
         let parsing = parsing.with_budget(compressed.len() * 4);

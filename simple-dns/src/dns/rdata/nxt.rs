@@ -53,8 +53,7 @@ impl<'a> WireWrite<'a> for NXT<'a> {
             return Err(crate::SimpleDnsError::AttemptedInvalidOperation);
         }
 
-        self.next_name
-            .write_to(out, &options.disable_compression())?;
+        self.next_name.write_to(out, &options.compression(false))?;
         out.write_all(&self.type_bit_map)
     }
 }

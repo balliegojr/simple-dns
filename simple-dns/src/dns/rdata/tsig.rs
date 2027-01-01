@@ -71,8 +71,7 @@ impl<'a> WireWrite<'a> for TSIG<'a> {
         let other_length = u16::try_from(self.other.len())
             .map_err(|_| crate::SimpleDnsError::AttemptedInvalidOperation)?;
 
-        self.algorithm
-            .write_to(out, &options.disable_compression())?;
+        self.algorithm.write_to(out, &options.compression(false))?;
         out.write_all(&self.time_signed.to_be_bytes()[2..])?;
         out.write_all(&self.fudge.to_be_bytes())?;
         out.write_all(&mac_length.to_be_bytes())?;

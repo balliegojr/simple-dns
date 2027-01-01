@@ -71,10 +71,10 @@ pub(crate) mod test_utils {
         // The same name was already written, so it could be pointed at
         let mut buf = Cursor::new(Vec::new());
         let mut out = Compressed::new(&mut buf);
-        name.write_to(&mut out, &WritingOptions::default().with_compression())
+        name.write_to(&mut out, &WritingOptions::default().compression(true))
             .unwrap();
         rdata
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .unwrap();
         assert_eq!([&full_name[..], &plain[..]].concat(), buf.into_inner());
 
@@ -82,9 +82,9 @@ pub(crate) mod test_utils {
         let mut buf = Cursor::new(Vec::new());
         let mut out = Compressed::new(&mut buf);
         rdata
-            .write_to(&mut out, &WritingOptions::default().with_compression())
+            .write_to(&mut out, &WritingOptions::default().compression(true))
             .unwrap();
-        name.write_to(&mut out, &WritingOptions::default().with_compression())
+        name.write_to(&mut out, &WritingOptions::default().compression(true))
             .unwrap();
         assert_eq!([&plain[..], &full_name[..]].concat(), buf.into_inner());
     }

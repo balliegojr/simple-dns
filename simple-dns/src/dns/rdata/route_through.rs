@@ -135,7 +135,7 @@ mod tests {
         ));
 
         let compressed = packet
-            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .build_bytes_vec_with(WritingOptions::default().compression(true))
             .unwrap();
         assert_eq!(packet.build_bytes_vec().unwrap(), compressed);
     }

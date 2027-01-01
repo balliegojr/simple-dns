@@ -134,7 +134,7 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn compressed_bytes_are_stable() {
     let bytes = packet()
-        .build_bytes_vec_with(WritingOptions::default().with_compression())
+        .build_bytes_vec_with(WritingOptions::default().compression(true))
         .unwrap();
     assert_eq!(COMPRESSED, hex(&bytes));
 }

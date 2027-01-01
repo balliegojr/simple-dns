@@ -133,7 +133,7 @@ mod tests {
         ));
 
         let data = packet
-            .build_bytes_vec_with(WritingOptions::default().with_compression())
+            .build_bytes_vec_with(WritingOptions::default().compression(true))
             .expect("Failed to generate packet");
 
         let mut packet = Packet::parse(&data[..]).expect("Failed to parse packet");

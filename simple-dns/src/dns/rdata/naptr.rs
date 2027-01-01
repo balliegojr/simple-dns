@@ -78,8 +78,7 @@ impl<'a> WireWrite<'a> for NAPTR<'a> {
         self.flags.write_to(out, options)?;
         self.services.write_to(out, options)?;
         self.regexp.write_to(out, options)?;
-        self.replacement
-            .write_to(out, &options.disable_compression())
+        self.replacement.write_to(out, &options.compression(false))
     }
 }
 
