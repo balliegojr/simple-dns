@@ -513,9 +513,7 @@ impl Notifications {
 
     /// The channel to reserve a slot in, if there is something to send
     fn waiting_channel(&self) -> Option<Sender<InstanceInformation>> {
-        self.channel
-            .clone()
-            .filter(|_| !self.pending.is_empty())
+        self.channel.clone().filter(|_| !self.pending.is_empty())
     }
 
     fn deliver(&mut self, permit: Result<OwnedPermit<InstanceInformation>, SendError<()>>) {

@@ -337,7 +337,11 @@ mod tests {
         let bytes = query_for("host.local", TYPE::A, 1)
             .build_bytes_vec()
             .unwrap();
-        for local in ["192.168.1.2:5353", "[fe80::1]:40000", "[::ffff:10.0.0.1]:5353"] {
+        for local in [
+            "192.168.1.2:5353",
+            "[fe80::1]:40000",
+            "[::ffff:10.0.0.1]:5353",
+        ] {
             let query = parse_direct_query(&bytes, local.parse().unwrap()).unwrap();
             assert!(query.questions[0].unicast_response);
         }

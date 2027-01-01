@@ -45,7 +45,10 @@ pub fn sender_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
     }
 
     // RFC 6762 §6: mDNS messages MUST be sent from UDP source port 5353
-    socket.bind(&SockAddr::from(SocketAddr::new(unspecified, MULTICAST_PORT)))?;
+    socket.bind(&SockAddr::from(SocketAddr::new(
+        unspecified,
+        MULTICAST_PORT,
+    )))?;
 
     Ok(socket.into())
 }
@@ -136,10 +139,7 @@ mod tests {
     fn sender_socket_uses_the_interface_of_the_scope() {
         let interface = Ipv4Addr::LOCALHOST;
         let socket = sender_socket(NetworkScope::V4WithInterface(interface)).unwrap();
-        assert_eq!(
-            interface,
-            SockRef::from(&socket).multicast_if_v4().unwrap()
-        );
+        assert_eq!(interface, SockRef::from(&socket).multicast_if_v4().unwrap());
 
         // The loopback interface
         let socket = sender_socket(NetworkScope::V6WithInterface(1)).unwrap();
