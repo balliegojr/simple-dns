@@ -230,11 +230,10 @@ impl OneShotMdnsResolver {
             }
 
             // The socket has a short read timeout, the deadline is checked above
-            if let Ok((count, _)) = self.receiver_socket.recv_from(&mut buf[..]) {
-                if crate::is_response_with(&buf[..count], &accepts) {
+            if let Ok((count, _)) = self.receiver_socket.recv_from(&mut buf[..])
+                && crate::is_response_with(&buf[..count], &accepts) {
                     return Ok(Some(buf[..count].to_vec()));
                 }
-            }
         }
     }
 }

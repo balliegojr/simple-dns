@@ -359,11 +359,10 @@ fn add_response_to_resources(
                 .expect("invalid instance name")
                 .as_ref(),
             active_resources,
-        ) {
-            if channel.send(instance_information).is_err() {
+        )
+            && channel.send(instance_information).is_err() {
                 *on_discovery = None
             }
-        }
     }
 
     for resource in resources {

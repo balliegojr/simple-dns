@@ -417,11 +417,10 @@ async fn add_response_to_resources(
 
     // The channel can be full, and its receiver may need the resources before it reads the next
     // item, so the lock can't be held here
-    if let (Some(channel), Some(instance_information)) = (&on_discovery, instance_information) {
-        if channel.send(instance_information).await.is_err() {
+    if let (Some(channel), Some(instance_information)) = (&on_discovery, instance_information)
+        && channel.send(instance_information).await.is_err() {
             *on_discovery = None
         }
-    }
 }
 
 #[cfg(test)]
