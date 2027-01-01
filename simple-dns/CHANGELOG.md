@@ -1,4 +1,4 @@
-# Unreleased
+# 1.0.0
 
 ### Added
 - DNS Stateful Operations (RFC 8490): `OPCODE::DSO`, the `dso` module and `Packet::dso_tlvs`
