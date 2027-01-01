@@ -1,20 +1,26 @@
 use simple_dns::{rdata::RData, MdnsName, Packet, Question, WritingOptions, CLASS, TYPE};
 
+use socket2::SockRef;
 use std::{
     collections::HashSet,
     error::Error,
     io::ErrorKind,
     net::{SocketAddr, UdpSocket},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
     time::{Duration, Instant},
 };
 
 use crate::{
+    attachment::{Attachment, Check},
     backoff::{Backoff, MAX_QUERY_INTERVAL},
     query_collector::QueryCollector,
     resource_record_manager::{
         service_discovery_resource_manager, DomainResourceFilter, ResourceRecordManager,
     },
+    socket_helper::{receiver_socket, unattached_sender_socket},
     InstanceInformation, NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE,
 };
 
@@ -42,6 +48,8 @@ pub struct ServiceDiscovery {
     resource_manager: Arc<RwLock<ResourceRecordManager<'static>>>,
     sender_socket: UdpSocket,
     network_scope: NetworkScope,
+    /// False while the network interface is not available, nothing is sent then
+    attached: Arc<AtomicBool>,
 }
 
 impl ServiceDiscovery {
@@ -69,7 +77,8 @@ impl ServiceDiscovery {
     /// `resource_ttl` refers to the amount of time in seconds your service will be cached in the dns responder.
     /// `on_discovery` channel, if provided, will receive every instance information when
     /// discovered
-    /// `network_scope` to be used
+    /// `network_scope` to be used. If its interface doesn't exist, or is removed, the service
+    /// waits until it is available
     pub fn new_with_scope(
         instance_information: InstanceInformation,
         service_name: &str,
@@ -89,19 +98,41 @@ impl ServiceDiscovery {
         let service_discovery = Self {
             instance_name,
             resource_manager: Arc::new(RwLock::new(resource_manager)),
-            sender_socket: crate::socket_helper::sender_socket(network_scope)?,
+            sender_socket: unattached_sender_socket(network_scope)?,
             network_scope,
+            attached: Default::default(),
         };
 
-        service_discovery.receive_packets_loop(on_discovery)?;
+        let mut worker = service_discovery.worker(on_discovery)?;
+        worker.check_attachment(Instant::now());
         // Elsewhere the multicast messages can't be kept out of the sender socket
         if cfg!(target_os = "linux") {
             service_discovery.receive_direct_queries_loop()?;
         }
-        service_discovery.refresh_known_instances()?;
         service_discovery.announce(false);
+        std::thread::spawn(move || worker.run());
 
         Ok(service_discovery)
+    }
+
+    fn worker(
+        &self,
+        on_discovery: Option<std::sync::mpsc::Sender<InstanceInformation>>,
+    ) -> std::io::Result<Worker> {
+        let now = Instant::now();
+        Ok(Worker {
+            instance_name: self.instance_name.clone(),
+            resource_manager: self.resource_manager.clone(),
+            sender_socket: self.sender_socket.try_clone()?,
+            recv_socket: receiver_socket(self.network_scope)?,
+            network_scope: self.network_scope,
+            attached: self.attached.clone(),
+            attachment: Attachment::new(self.network_scope, now),
+            query_schedule: Backoff::new(MAX_QUERY_INTERVAL, now),
+            next_refresh: now,
+            collector: Default::default(),
+            on_discovery,
+        })
     }
 
     /// Remove service from discovery by announcing with a cache flush and
@@ -121,63 +152,6 @@ impl ServiceDiscovery {
         )
     }
 
-    fn refresh_known_instances(&self) -> std::io::Result<()> {
-        let instance_name = self.instance_name.clone();
-        let resource_manager = self.resource_manager.clone();
-
-        let sender = self.sender_socket.try_clone()?;
-        let address = self.network_scope.socket_address();
-
-        std::thread::spawn(move || {
-            // Peers that were missed, or lost, are found again by querying periodically
-            let mut query_schedule = Backoff::new(MAX_QUERY_INTERVAL, Instant::now());
-            let mut next_refresh = Instant::now();
-
-            loop {
-                let now = Instant::now();
-                if next_refresh <= now {
-                    log::info!("Refreshing known services");
-                    let (next_expiration, expired) = resource_manager
-                        .write()
-                        .unwrap()
-                        .refresh_and_remove_expired();
-                    if expired {
-                        query_schedule.reset(now);
-                    }
-
-                    log::trace!("next expiration: {:?}", next_expiration);
-                    next_refresh = match next_expiration {
-                        Some(expiration) if expiration > now => expiration,
-                        Some(_) => {
-                            if let Err(err) =
-                                query_service_instances(&instance_name, &sender, &address)
-                            {
-                                log::error!("There was an error querying service instances. {err}");
-                            }
-                            now + Duration::from_secs(5)
-                        }
-                        None => now + Duration::from_secs(5),
-                    };
-                }
-
-                if query_schedule.is_due(now) {
-                    match query_service_instances(&instance_name, &sender, &address) {
-                        Ok(()) => query_schedule.advance(now),
-                        Err(err) => {
-                            log::error!("There was an error querying service instances. {err}");
-                            query_schedule.advance_after_failure(now);
-                        }
-                    }
-                }
-
-                let wake_at = next_refresh.min(query_schedule.deadline());
-                std::thread::sleep(wake_at.saturating_duration_since(Instant::now()));
-            }
-        });
-
-        Ok(())
-    }
-
     /// Announce the service by sending a packet with all the resource records in the answers
     /// section. It is not necessary to call this method manually, it will be called automatically
     /// when the instance is added to the discovery.
@@ -185,62 +159,18 @@ impl ServiceDiscovery {
     /// if `cache_flush` is true, then the resources are announced as gone, with a TTL of zero, this
     /// will cause them to be removed from any cache that receives the packet.
     pub fn announce(&self, cache_flush: bool) {
-        let mut packet = Packet::new_reply(0);
-        let resource_manager = self.resource_manager.read().unwrap();
-        let mut additional_records = HashSet::new();
-
-        for d_resources in resource_manager.get_domain_resources(
-            self.instance_name
-                .get_service_name()
-                .expect("invalid instance name")
-                .as_ref(),
-            DomainResourceFilter::authoritative(true),
-        ) {
-            if cache_flush {
-                d_resources
-                    .filter(|r| r.match_qclass(CLASS::IN.into()))
-                    .for_each(|r| packet.answers.push(crate::goodbye_record(r)));
-            } else {
-                d_resources.cloned().for_each(|resource| {
-                    if let RData::SRV(srv) = &resource.rdata {
-                        let target = resource_manager
-                            .get_domain_resources(
-                                &srv.target,
-                                DomainResourceFilter::authoritative(false),
-                            )
-                            .flatten()
-                            .filter(|r| {
-                                (r.match_qtype(TYPE::A.into()) || r.match_qtype(TYPE::AAAA.into()))
-                                    && r.match_qclass(CLASS::IN.into())
-                            })
-                            .cloned();
-
-                        additional_records.extend(target);
-                    }
-
-                    packet.answers.push(resource);
-                });
-            };
+        if !self.attached.load(Ordering::Relaxed) {
+            log::warn!("Failed to advertise service, the network interface is not available");
+            return;
         }
 
-        for additional_record in additional_records {
-            packet.additional_records.push(additional_record)
-        }
-
-        if !packet.answers.is_empty()
-            && packet
-                .build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))
-                .map(|bytes| {
-                    send_packet(
-                        &self.sender_socket,
-                        &bytes,
-                        &self.network_scope.socket_address(),
-                    )
-                })
-                .is_err()
-        {
-            log::info!("Failed to advertise service");
-        }
+        send_announcement(
+            &self.instance_name,
+            &self.resource_manager,
+            &self.sender_socket,
+            &self.network_scope.socket_address(),
+            cache_flush,
+        );
     }
 
     /// Answers the queries sent to this host instead of to the multicast group
@@ -279,85 +209,240 @@ impl ServiceDiscovery {
 
         Ok(())
     }
+}
 
-    fn receive_packets_loop(
-        &self,
-        mut on_discovery: Option<std::sync::mpsc::Sender<InstanceInformation>>,
-    ) -> Result<(), SimpleMdnsError> {
-        let instance_name = self.instance_name.clone();
-        let resources = self.resource_manager.clone();
-        let multicast_address = self.network_scope.socket_address();
+/// Runs in the background, it receives the multicast messages and sends the queries
+struct Worker {
+    instance_name: MdnsName<'static>,
+    resource_manager: Arc<RwLock<ResourceRecordManager<'static>>>,
+    sender_socket: UdpSocket,
+    recv_socket: UdpSocket,
+    network_scope: NetworkScope,
+    attached: Arc<AtomicBool>,
+    attachment: Attachment,
+    query_schedule: Backoff,
+    next_refresh: Instant,
+    collector: QueryCollector,
+    on_discovery: Option<std::sync::mpsc::Sender<InstanceInformation>>,
+}
 
-        let sender_socket = self.sender_socket.try_clone()?;
-        let recv_socket = crate::socket_helper::join_multicast(self.network_scope)?;
+impl Worker {
+    fn run(mut self) {
+        loop {
+            let now = Instant::now();
+            self.check_attachment(now);
+            if self.next_refresh <= now {
+                self.refresh_known_instances(now);
+            }
 
-        std::thread::spawn(move || {
-            let mut collector = QueryCollector::default();
-            let send_reply = |query: Packet, source: SocketAddr| match crate::encode_reply(
-                query,
-                &resources.read().unwrap(),
-                source,
-                multicast_address,
-            ) {
-                Ok(Some((reply, reply_addr))) => {
-                    log::debug!("sending reply");
-                    send_packet(&sender_socket, &reply, &reply_addr);
-                }
-                Ok(None) => {
-                    log::debug!("No reply to send");
-                }
-                Err(err) => {
-                    log::error!("Failed to build reply {err}");
-                }
-            };
-
-            loop {
-                for (addr, query) in collector.take_due(Instant::now()) {
-                    send_reply(query, addr);
-                }
-                if let Err(err) =
-                    recv_socket.set_read_timeout(collector.read_timeout(Instant::now()))
-                {
-                    log::error!("Failed to set the read timeout {err}");
-                }
-
-                let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
-                let (count, addr) = match recv_socket.recv_from(&mut recv_buffer) {
-                    Ok(received) => received,
-                    Err(err)
-                        if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-                    {
-                        continue;
-                    }
+            // Peers that were missed, or lost, are found again by querying periodically
+            if self.attachment.is_attached() && self.query_schedule.is_due(now) {
+                match self.query() {
+                    Ok(()) => self.query_schedule.advance(now),
                     Err(err) => {
-                        log::error!("Failed to read network information {err}");
-                        continue;
-                    }
-                };
-
-                match crate::parse_packet(&recv_buffer[..count]) {
-                    Ok(packet) if !crate::is_standard_message(&packet) => {}
-                    Ok(packet) => {
-                        if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
-                            add_response_to_resources(
-                                packet,
-                                &instance_name,
-                                &mut resources.write().unwrap(),
-                                &mut on_discovery,
-                            )
-                        } else if let Some(query) = collector.receive(packet, addr, Instant::now())
-                        {
-                            send_reply(query, addr);
-                        }
-                    }
-                    Err(err) => {
-                        log::error!("Received Invalid Packet {err}");
+                        log::error!("There was an error querying service instances. {err}");
+                        self.query_schedule.advance_after_failure(now);
                     }
                 }
             }
-        });
 
-        Ok(())
+            for (addr, query) in self.collector.take_due(Instant::now()) {
+                self.send_reply(query, addr);
+            }
+
+            self.receive_packet();
+        }
+    }
+
+    fn check_attachment(&mut self, now: Instant) {
+        let check = self.attachment.check(
+            &SockRef::from(&self.sender_socket),
+            &SockRef::from(&self.recv_socket),
+            now,
+        );
+        self.attached
+            .store(self.attachment.is_attached(), Ordering::Relaxed);
+
+        if let Check::Reattached(replacement) = check {
+            if let Some(socket) = replacement {
+                self.recv_socket = socket;
+            }
+            self.query_schedule.reset(now);
+            send_announcement(
+                &self.instance_name,
+                &self.resource_manager,
+                &self.sender_socket,
+                &self.network_scope.socket_address(),
+                false,
+            );
+        }
+    }
+
+    fn refresh_known_instances(&mut self, now: Instant) {
+        log::info!("Refreshing known services");
+        let (next_expiration, expired) = self
+            .resource_manager
+            .write()
+            .unwrap()
+            .refresh_and_remove_expired();
+        if expired {
+            self.query_schedule.reset(now);
+        }
+
+        log::trace!("next expiration: {:?}", next_expiration);
+        self.next_refresh = match next_expiration {
+            Some(expiration) if expiration > now => expiration,
+            Some(_) => {
+                if self.attachment.is_attached()
+                    && let Err(err) = self.query()
+                {
+                    log::error!("There was an error querying service instances. {err}");
+                }
+                now + Duration::from_secs(5)
+            }
+            None => now + Duration::from_secs(5),
+        };
+    }
+
+    fn query(&self) -> Result<(), Box<dyn Error>> {
+        query_service_instances(
+            &self.instance_name,
+            &self.sender_socket,
+            &self.network_scope.socket_address(),
+        )
+    }
+
+    fn send_reply(&self, query: Packet, source: SocketAddr) {
+        if !self.attachment.is_attached() {
+            return;
+        }
+
+        match crate::encode_reply(
+            query,
+            &self.resource_manager.read().unwrap(),
+            source,
+            self.network_scope.socket_address(),
+        ) {
+            Ok(Some((reply, reply_addr))) => {
+                log::debug!("sending reply");
+                send_packet(&self.sender_socket, &reply, &reply_addr);
+            }
+            Ok(None) => {
+                log::debug!("No reply to send");
+            }
+            Err(err) => {
+                log::error!("Failed to build reply {err}");
+            }
+        }
+    }
+
+    /// Waits for a message until there is something else to do
+    fn receive_packet(&mut self) {
+        let mut wake_at = self.next_refresh.min(self.attachment.next_check());
+        if self.attachment.is_attached() {
+            wake_at = wake_at.min(self.query_schedule.deadline());
+        }
+        if let Some(deadline) = self.collector.next_deadline() {
+            wake_at = wake_at.min(deadline);
+        }
+
+        // A zero timeout is an error
+        let timeout = wake_at
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
+        if let Err(err) = self.recv_socket.set_read_timeout(Some(timeout)) {
+            log::error!("Failed to set the read timeout {err}");
+        }
+
+        let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
+        let (count, addr) = match self.recv_socket.recv_from(&mut recv_buffer) {
+            Ok(received) => received,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return;
+            }
+            Err(err) => {
+                log::error!("Failed to read network information {err}");
+                return;
+            }
+        };
+
+        match crate::parse_packet(&recv_buffer[..count]) {
+            Ok(packet) if !crate::is_standard_message(&packet) => {}
+            Ok(packet) => {
+                if packet.has_flags(simple_dns::PacketFlag::RESPONSE) {
+                    add_response_to_resources(
+                        packet,
+                        &self.instance_name,
+                        &mut self.resource_manager.write().unwrap(),
+                        &mut self.on_discovery,
+                    )
+                } else if let Some(query) = self.collector.receive(packet, addr, Instant::now()) {
+                    self.send_reply(query, addr);
+                }
+            }
+            Err(err) => {
+                log::error!("Received Invalid Packet {err}");
+            }
+        }
+    }
+}
+
+fn send_announcement(
+    instance_name: &MdnsName,
+    resource_manager: &RwLock<ResourceRecordManager>,
+    socket: &UdpSocket,
+    address: &SocketAddr,
+    cache_flush: bool,
+) {
+    let mut packet = Packet::new_reply(0);
+    let resource_manager = resource_manager.read().unwrap();
+    let mut additional_records = HashSet::new();
+
+    for d_resources in resource_manager.get_domain_resources(
+        instance_name
+            .get_service_name()
+            .expect("invalid instance name")
+            .as_ref(),
+        DomainResourceFilter::authoritative(true),
+    ) {
+        if cache_flush {
+            d_resources
+                .filter(|r| r.match_qclass(CLASS::IN.into()))
+                .for_each(|r| packet.answers.push(crate::goodbye_record(r)));
+        } else {
+            d_resources.cloned().for_each(|resource| {
+                if let RData::SRV(srv) = &resource.rdata {
+                    let target = resource_manager
+                        .get_domain_resources(
+                            &srv.target,
+                            DomainResourceFilter::authoritative(false),
+                        )
+                        .flatten()
+                        .filter(|r| {
+                            (r.match_qtype(TYPE::A.into()) || r.match_qtype(TYPE::AAAA.into()))
+                                && r.match_qclass(CLASS::IN.into())
+                        })
+                        .cloned();
+
+                    additional_records.extend(target);
+                }
+
+                packet.answers.push(resource);
+            });
+        };
+    }
+
+    for additional_record in additional_records {
+        packet.additional_records.push(additional_record)
+    }
+
+    if !packet.answers.is_empty()
+        && packet
+            .build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))
+            .map(|bytes| send_packet(socket, &bytes, address))
+            .is_err()
+    {
+        log::info!("Failed to advertise service");
     }
 }
 
@@ -412,10 +497,10 @@ fn add_response_to_resources(
                 .expect("invalid instance name")
                 .as_ref(),
             active_resources,
-        )
-            && channel.send(instance_information).is_err() {
-                *on_discovery = None
-            }
+        ) && channel.send(instance_information).is_err()
+        {
+            *on_discovery = None
+        }
     }
 
     for resource in resources {

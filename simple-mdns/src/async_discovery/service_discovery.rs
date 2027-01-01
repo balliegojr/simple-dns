@@ -9,6 +9,7 @@ use tokio::{
     time::{sleep_until, Instant},
 };
 
+use socket2::SockRef;
 use std::{
     collections::{HashSet, VecDeque},
     net::SocketAddr,
@@ -17,12 +18,13 @@ use std::{
 };
 
 use crate::{
-    backoff::{Backoff, MAX_QUERY_INTERVAL, MAX_RETRY_INTERVAL},
+    attachment::{Attachment, Check},
+    backoff::{Backoff, MAX_QUERY_INTERVAL},
     query_collector::QueryCollector,
     resource_record_manager::{
         service_discovery_resource_manager, DomainResourceFilter, ResourceRecordManager,
     },
-    socket_helper::nonblocking,
+    socket_helper::{nonblocking, receiver_socket, unattached_sender_socket},
     InstanceInformation, NetworkScope, SimpleMdnsError, MAX_MDNS_PACKET_SIZE,
 };
 
@@ -82,7 +84,8 @@ impl ServiceDiscovery {
     /// `on_discovery` channel, if provided, will receive every instance information when
     /// discovered. The service keeps running while the channel is full, and the oldest
     /// notifications are dropped if more than 256 are waiting
-    /// `network_scope` to be used
+    /// `network_scope` to be used. If its interface doesn't exist, or is removed, the service
+    /// waits until it is available
     pub fn new_with_scope(
         instance_information: InstanceInformation,
         service_name: &str,
@@ -103,15 +106,16 @@ impl ServiceDiscovery {
         let service_discovery = ServiceDiscoveryExecutor {
             instance_name: instance_name.clone(),
             resource_manager: resource_manager.clone(),
-            sender_socket: crate::socket_helper::sender_socket(network_scope)
-                .and_then(nonblocking)?,
+            sender_socket: unattached_sender_socket(network_scope).and_then(nonblocking)?,
             network_scope,
         };
+
+        let recv_socket = receiver_socket(network_scope).and_then(nonblocking)?;
 
         let (advertise_tx, advertise_rx) = channel(10);
         spawn(async {
             if let Err(err) = service_discovery
-                .execution_loop(advertise_rx, on_discovery)
+                .execution_loop(recv_socket, advertise_rx, on_discovery)
                 .await
             {
                 log::error!("Service discovery failed {err}");
@@ -178,6 +182,7 @@ struct ServiceDiscoveryExecutor {
 impl ServiceDiscoveryExecutor {
     async fn execution_loop(
         self,
+        mut recv_socket: UdpSocket,
         mut advertise: Receiver<(bool, Option<AnnounceResult>)>,
         on_discovery: Option<Sender<InstanceInformation>>,
     ) -> Result<(), SimpleMdnsError> {
@@ -189,30 +194,30 @@ impl ServiceDiscoveryExecutor {
         let mut collector = QueryCollector::default();
         let mut next_expiration = Instant::now() + Duration::from_secs(5);
 
-        // The network may not be ready yet, so joining the group and the first query are retried
         let now = std::time::Instant::now();
-        let mut recv_socket = None;
-        let mut join_schedule = Backoff::new(MAX_RETRY_INTERVAL, now);
+        let mut attachment = Attachment::new(self.network_scope, now);
         let mut query_schedule = Backoff::new(MAX_QUERY_INTERVAL, now);
-        // The initial announcements are lost if anything fails
+        // The announcements are lost if they can't be sent
         let mut announce_again = false;
 
         loop {
             let now = std::time::Instant::now();
-            if recv_socket.is_none() && join_schedule.is_due(now) {
-                match crate::socket_helper::join_multicast(self.network_scope).and_then(nonblocking)
-                {
-                    Ok(socket) => recv_socket = Some(socket),
-                    Err(err) => {
-                        log::error!("Failed to join the multicast group {err}");
-                        announce_again = true;
-                        join_schedule.advance(now);
-                    }
+            if let Check::Reattached(replacement) = attachment.check(
+                &SockRef::from(&self.sender_socket),
+                &SockRef::from(&recv_socket),
+                now,
+            ) {
+                match replacement.map(nonblocking).transpose() {
+                    Ok(Some(socket)) => recv_socket = socket,
+                    Ok(None) => {}
+                    Err(err) => log::error!("Failed to replace the socket {err}"),
                 }
+                query_schedule.reset(now);
+                announce_again = true;
             }
 
             // Peers that were missed, or lost, are found again by querying periodically
-            if recv_socket.is_some() && query_schedule.is_due(now) {
+            if attachment.is_attached() && query_schedule.is_due(now) {
                 match self.query_service_instances().await {
                     Ok(()) => {
                         query_schedule.advance(now);
@@ -229,20 +234,23 @@ impl ServiceDiscoveryExecutor {
                 }
             }
 
-            let retry_at = Instant::from_std(match recv_socket {
-                None => join_schedule.deadline(),
-                Some(_) => query_schedule.deadline(),
-            });
+            let mut wake_at = attachment.next_check();
+            if attachment.is_attached() {
+                wake_at = wake_at.min(query_schedule.deadline());
+            }
+            let wake_at = Instant::from_std(wake_at);
 
             for (addr, query) in collector.take_due(std::time::Instant::now()) {
-                if let Err(err) = self.send_reply(query, addr).await {
+                if attachment.is_attached()
+                    && let Err(err) = self.send_reply(query, addr).await
+                {
                     log::error!("Failed to send reply {err}");
                 }
             }
             let reply_deadline = collector.next_deadline().map(Instant::from_std);
 
             select! {
-                packet = receive(recv_socket.as_ref(), &mut recv_buffer) => {
+                packet = recv_socket.recv_from(&mut recv_buffer) => {
                     match packet {
                         Ok((count, addr)) => {
                             if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut notifications).await {
@@ -269,9 +277,9 @@ impl ServiceDiscoveryExecutor {
                 }
                 // The expression is evaluated even when the branch is disabled
                 _ = sleep_until(reply_deadline.unwrap_or_else(Instant::now)), if reply_deadline.is_some() => {}
-                _ = sleep_until(retry_at) => {}
+                _ = sleep_until(wake_at) => {}
                 _ = sleep_until(next_expiration) => {
-                    let (new_expiration, expired) = self.refresh_known_instances().await;
+                    let (new_expiration, expired) = self.refresh_known_instances(attachment.is_attached()).await;
                     next_expiration = new_expiration;
                     if expired {
                         query_schedule.reset(std::time::Instant::now());
@@ -280,7 +288,11 @@ impl ServiceDiscoveryExecutor {
                 cache_flush = advertise.recv() => {
                     match cache_flush {
                         Some((cache_flush, notify)) => {
-                            let result = self.advertise_service(cache_flush).await;
+                            let result = if attachment.is_attached() {
+                                self.advertise_service(cache_flush).await
+                            } else {
+                                Err(std::io::Error::from(std::io::ErrorKind::NotConnected).into())
+                            };
                             if let Err(err) = &result {
                                 log::error!("Failed to advertise service {err}");
                             }
@@ -308,7 +320,7 @@ impl ServiceDiscoveryExecutor {
     }
 
     /// Returns when to run again, and whether any cached record expired
-    async fn refresh_known_instances(&self) -> (Instant, bool) {
+    async fn refresh_known_instances(&self, attached: bool) -> (Instant, bool) {
         log::info!("Refreshing known services");
         let now = Instant::now();
         let (next_expiration, expired) = self
@@ -321,7 +333,7 @@ impl ServiceDiscoveryExecutor {
         log::trace!("next expiration: {:?}", next_expiration);
         if let Some(expiration) = next_expiration {
             if expiration <= now {
-                if let Err(err) = self.query_service_instances().await {
+                if attached && let Err(err) = self.query_service_instances().await {
                     log::error!("There was an error querying service instances. {err}");
                 }
             } else {

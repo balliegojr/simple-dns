@@ -13,6 +13,8 @@ use simple_dns::{
 
 pub mod conversion_utils;
 
+mod attachment;
+
 mod backoff;
 
 mod instance_information;
