@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use socket2::{Domain, Protocol, SockAddr, SockRef, Socket, Type};
 
 use crate::{
     network_scope::{MULTICAST_ADDR_IPV4, MULTICAST_ADDR_IPV6, MULTICAST_PORT},
@@ -16,6 +16,14 @@ use crate::{
 
 /// Creates the socket that sends the messages of `network_scope`, through its interface
 pub fn sender_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
+    let socket = unattached_sender_socket(network_scope)?;
+    set_outgoing_interface(&SockRef::from(&socket), network_scope)?;
+
+    Ok(socket)
+}
+
+/// Like [`sender_socket`], but the interface has to be set with [`set_outgoing_interface`]
+pub fn unattached_sender_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
     let (domain, unspecified) = if network_scope.is_v4() {
         (Domain::IPV4, IpAddr::from(Ipv4Addr::UNSPECIFIED))
     } else {
@@ -23,13 +31,6 @@ pub fn sender_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
     };
 
     let socket = create_socket(domain)?;
-    // Without this the multicast messages leave through the default interface
-    match network_scope {
-        NetworkScope::V4WithInterface(ref interface) => socket.set_multicast_if_v4(interface)?,
-        NetworkScope::V6WithInterface(interface) => socket.set_multicast_if_v6(interface)?,
-        NetworkScope::V4 | NetworkScope::V6 => {}
-    }
-
     // Keeps the IPv4 multicast messages out of the IPv6 socket
     if !network_scope.is_v4() {
         socket.set_only_v6(true)?;
@@ -53,40 +54,49 @@ pub fn sender_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
     Ok(socket.into())
 }
 
-pub fn join_multicast(network_scope: NetworkScope) -> io::Result<UdpSocket> {
-    // depending on the IP protocol we have slightly different work
+/// Without this the multicast messages leave through the default interface
+pub fn set_outgoing_interface(socket: &SockRef, network_scope: NetworkScope) -> io::Result<()> {
     match network_scope {
-        NetworkScope::V4 => {
-            let socket = create_socket(Domain::IPV4)?;
-            socket.join_multicast_v4(&MULTICAST_ADDR_IPV4, &Ipv4Addr::UNSPECIFIED)?;
+        NetworkScope::V4WithInterface(ref interface) => socket.set_multicast_if_v4(interface),
+        NetworkScope::V6WithInterface(interface) => socket.set_multicast_if_v6(interface),
+        NetworkScope::V4 | NetworkScope::V6 => Ok(()),
+    }
+}
 
-            bind_multicast(socket, &MULTICAST_ADDR_IPV4.into(), MULTICAST_PORT)
-                .map(|socket| socket.into())
-        }
+/// Creates the socket that receives the multicast messages, it has to join the group with
+/// [`join_group`]
+pub fn receiver_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
+    let socket = if network_scope.is_v4() {
+        let socket = create_socket(Domain::IPV4)?;
+        bind_multicast(socket, &MULTICAST_ADDR_IPV4.into(), MULTICAST_PORT)?
+    } else {
+        let socket = create_socket(Domain::IPV6)?;
+        socket.set_only_v6(true)?;
+        bind_multicast(socket, &IpAddr::V6(MULTICAST_ADDR_IPV6), MULTICAST_PORT)?
+    };
+
+    Ok(socket.into())
+}
+
+/// Joins the multicast group on the interface of `network_scope`
+pub fn join_group(socket: &SockRef, network_scope: NetworkScope) -> io::Result<()> {
+    match network_scope {
+        NetworkScope::V4 => socket.join_multicast_v4(&MULTICAST_ADDR_IPV4, &Ipv4Addr::UNSPECIFIED),
         NetworkScope::V4WithInterface(ref interface) => {
-            let socket = create_socket(Domain::IPV4)?;
-            socket.join_multicast_v4(&MULTICAST_ADDR_IPV4, interface)?;
-
-            bind_multicast(socket, &MULTICAST_ADDR_IPV4.into(), MULTICAST_PORT)
-                .map(|socket| socket.into())
+            socket.join_multicast_v4(&MULTICAST_ADDR_IPV4, interface)
         }
-        NetworkScope::V6 => {
-            let socket = create_socket(Domain::IPV6)?;
-            socket.join_multicast_v6(&MULTICAST_ADDR_IPV6, 0)?;
-            socket.set_only_v6(true)?;
-
-            bind_multicast(socket, &IpAddr::V6(MULTICAST_ADDR_IPV6), MULTICAST_PORT)
-                .map(|socket| socket.into())
-        }
+        NetworkScope::V6 => socket.join_multicast_v6(&MULTICAST_ADDR_IPV6, 0),
         NetworkScope::V6WithInterface(interface) => {
-            let socket = create_socket(Domain::IPV6)?;
-            socket.join_multicast_v6(&MULTICAST_ADDR_IPV6, interface)?;
-            socket.set_only_v6(true)?;
-
-            bind_multicast(socket, &IpAddr::V6(MULTICAST_ADDR_IPV6), MULTICAST_PORT)
-                .map(|socket| socket.into())
+            socket.join_multicast_v6(&MULTICAST_ADDR_IPV6, interface)
         }
     }
+}
+
+pub fn join_multicast(network_scope: NetworkScope) -> io::Result<UdpSocket> {
+    let socket = receiver_socket(network_scope)?;
+    join_group(&SockRef::from(&socket), network_scope)?;
+
+    Ok(socket)
 }
 
 #[cfg(feature = "async-tokio")]
@@ -133,7 +143,6 @@ fn bind_multicast(socket: Socket, address: &IpAddr, port: u16) -> io::Result<Soc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use socket2::SockRef;
 
     #[test]
     fn sender_socket_uses_the_interface_of_the_scope() {

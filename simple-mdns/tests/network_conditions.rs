@@ -264,3 +264,99 @@ fn async_discovery_answers_direct_queries() {
     std::thread::sleep(Duration::from_millis(500));
     assert_direct_query_is_answered(service);
 }
+
+const SECOND_INTERFACE: Ipv4Addr = Ipv4Addr::new(10, 0, 1, 1);
+
+fn add_second_interface() {
+    run("ip link add d1 type dummy");
+    run("ip link set d1 multicast on up");
+    run("ip addr add 10.0.1.1/24 dev d1");
+}
+
+fn recreate_second_interface() {
+    run("ip link del d1");
+    add_second_interface();
+}
+
+/// Sends a query to the multicast group through the second interface. The socket doesn't join the
+/// group, so the query is only received if the service did
+fn is_answering(service: &str) -> bool {
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket2::SockRef::from(&socket)
+        .set_multicast_if_v4(&SECOND_INTERFACE)
+        .unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+
+    let mut query = Packet::new_query(7);
+    query.questions.push(Question::new(
+        Name::new_unchecked(service),
+        TYPE::PTR.into(),
+        CLASS::IN.into(),
+        false,
+    ));
+    socket
+        .send_to(&query.build_bytes_vec().unwrap(), MULTICAST)
+        .unwrap();
+
+    socket.recv_from(&mut [0u8; 9000]).is_ok()
+}
+
+/// The service is created before its interface, which is later recreated: once quickly, and once
+/// staying away long enough to be noticed
+fn assert_follows_the_interface(service: &str) {
+    // Nothing can leave through the other interface
+    let observer = observer();
+    let mut buffer = [0u8; 9000];
+    let end = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < end {
+        assert!(observer.recv_from(&mut buffer).is_err());
+    }
+    drop(observer);
+
+    add_second_interface();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(is_answering(service), "not attached to the new interface");
+
+    recreate_second_interface();
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(is_answering(service), "not attached after a quick change");
+
+    run("ip link del d1");
+    std::thread::sleep(Duration::from_secs(6));
+    add_second_interface();
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(is_answering(service), "not attached after being removed");
+}
+
+#[test]
+fn sync_discovery_follows_the_interface() {
+    if !in_own_namespace("sync_discovery_follows_the_interface") {
+        return;
+    }
+
+    add_network();
+    let service = "_synciface._tcp.local";
+    let scope = NetworkScope::V4WithInterface(SECOND_INTERFACE);
+    let _discovery =
+        sync_discovery::ServiceDiscovery::new_with_scope(instance("a"), service, 60, None, scope)
+            .unwrap();
+    assert_follows_the_interface(service);
+}
+
+#[test]
+fn async_discovery_follows_the_interface() {
+    if !in_own_namespace("async_discovery_follows_the_interface") {
+        return;
+    }
+
+    add_network();
+    let service = "_asynciface._tcp.local";
+    let scope = NetworkScope::V4WithInterface(SECOND_INTERFACE);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let _discovery =
+        ServiceDiscovery::new_with_scope(instance("a"), service, 60, None, scope).unwrap();
+    assert_follows_the_interface(service);
+}

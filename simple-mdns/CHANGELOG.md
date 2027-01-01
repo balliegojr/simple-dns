@@ -10,7 +10,9 @@
 - On Linux, `ServiceDiscovery` answers the queries from the local network that are sent directly
   to the host
 - `V4WithInterface` and `V6WithInterface` also set the interface that messages are sent through.
-  Creating a service, responder or resolver now fails if the interface doesn't exist
+  Creating a responder or resolver now fails if the interface doesn't exist
+- `ServiceDiscovery` waits for a network interface that doesn't exist yet, and recovers when the
+  interface is removed and created again
 - A full `on_discovery` channel no longer stops the async `ServiceDiscovery`
 - `ServiceDiscovery` queries for the service periodically, with an increasing interval of at most
   one hour, so peers that were missed or that expired are found again
