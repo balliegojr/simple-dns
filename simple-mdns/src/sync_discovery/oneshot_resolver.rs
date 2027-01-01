@@ -67,7 +67,7 @@ impl OneShotMdnsResolver {
     pub fn query_packet(&self, packet: Packet) -> Result<Option<Vec<u8>>, SimpleMdnsError> {
         self.discard_received()?;
         self.sender_socket.send_to(
-            &packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
+            &packet.build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))?,
             self.network_scope.socket_address(),
         )?;
         let deadline = Instant::now() + self.query_timeout;
@@ -90,7 +90,7 @@ impl OneShotMdnsResolver {
 
         self.discard_received()?;
         self.sender_socket.send_to(
-            &packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
+            &packet.build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))?,
             self.network_scope.socket_address(),
         )?;
 
@@ -149,7 +149,7 @@ impl OneShotMdnsResolver {
 
         self.discard_received()?;
         self.sender_socket.send_to(
-            &packet.build_bytes_vec_with(WritingOptions::default().mdns())?,
+            &packet.build_bytes_vec_with(WritingOptions::default().mdns(true))?,
             self.network_scope.socket_address(),
         )?;
 

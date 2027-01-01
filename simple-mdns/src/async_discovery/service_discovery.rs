@@ -360,7 +360,7 @@ impl ServiceDiscoveryExecutor {
         }
 
         let bytes =
-            packet.build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?;
+            packet.build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))?;
         self.sender_socket
             .send_to(&bytes, &self.network_scope.socket_address())
             .await?;
@@ -381,8 +381,7 @@ impl ServiceDiscoveryExecutor {
 
         self.sender_socket
             .send_to(
-                &packet
-                    .build_bytes_vec_with(WritingOptions::default().mdns().with_compression())?,
+                &packet.build_bytes_vec_with(WritingOptions::new().mdns(true).compression(true))?,
                 &self.network_scope.socket_address(),
             )
             .await?;
