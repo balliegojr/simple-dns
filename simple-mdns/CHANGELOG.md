@@ -1,4 +1,4 @@
-# Unreleased
+# 1.0.0
 
 ### Breaking Changes
 - `InstanceInformation::ip_addresses` and `InstanceInformation::ports` are now `BTreeSet`, so that
