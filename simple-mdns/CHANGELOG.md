@@ -7,6 +7,8 @@
   `_name._tcp` or `_name._udp` labels
 
 ### Fixed
+- On Linux, `ServiceDiscovery` answers the queries from the local network that are sent directly
+  to the host
 - `V4WithInterface` and `V6WithInterface` also set the interface that messages are sent through.
   Creating a service, responder or resolver now fails if the interface doesn't exist
 - A full `on_discovery` channel no longer stops the async `ServiceDiscovery`

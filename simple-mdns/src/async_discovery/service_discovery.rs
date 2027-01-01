@@ -183,6 +183,9 @@ impl ServiceDiscoveryExecutor {
     ) -> Result<(), SimpleMdnsError> {
         let mut notifications = Notifications::new(on_discovery);
         let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
+        let mut direct_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
+        // Elsewhere the multicast messages can't be kept out of the sender socket
+        let direct_socket = cfg!(target_os = "linux").then_some(&self.sender_socket);
         let mut collector = QueryCollector::default();
         let mut next_expiration = Instant::now() + Duration::from_secs(5);
 
@@ -244,6 +247,18 @@ impl ServiceDiscoveryExecutor {
                         Ok((count, addr)) => {
                             if let Err(err) = self.process_packet(&recv_buffer[..count], addr, &mut collector, &mut notifications).await {
                                 log::error!("Failed to process received packet {err}");
+                            }
+                        }
+                        Err(err) => log::error!("Failed to read network information {err}"),
+                    }
+                }
+                packet = receive(direct_socket, &mut direct_buffer) => {
+                    match packet {
+                        Ok((count, addr)) => {
+                            if let Some(query) = crate::parse_direct_query(&direct_buffer[..count], addr)
+                                && let Err(err) = self.send_reply(query, addr).await
+                            {
+                                log::error!("Failed to send reply {err}");
                             }
                         }
                         Err(err) => log::error!("Failed to read network information {err}"),
