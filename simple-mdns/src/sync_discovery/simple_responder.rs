@@ -104,7 +104,7 @@ impl SimpleMdnsResponder {
         scope: NetworkScope,
     ) -> Result<(), SimpleMdnsError> {
         let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
-        let sender_socket = sender_socket(scope.is_v4())?;
+        let sender_socket = sender_socket(scope)?;
 
         let recv_socket = join_multicast(scope)?;
         let mut collector = QueryCollector::default();

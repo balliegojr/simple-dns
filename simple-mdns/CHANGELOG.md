@@ -7,6 +7,8 @@
   `_name._tcp` or `_name._udp` labels
 
 ### Fixed
+- `V4WithInterface` and `V6WithInterface` also set the interface that messages are sent through.
+  Creating a service, responder or resolver now fails if the interface doesn't exist
 - A full `on_discovery` channel no longer stops the async `ServiceDiscovery`
 - `ServiceDiscovery` queries for the service periodically, with an increasing interval of at most
   one hour, so peers that were missed or that expired are found again

@@ -57,7 +57,7 @@ impl OneShotMdnsResolver {
         Ok(Self {
             query_timeout: Duration::from_secs(3),
             unicast_response: UNICAST_RESPONSE,
-            sender_socket: sender_socket(network_scope.is_v4())?,
+            sender_socket: sender_socket(network_scope)?,
             network_scope,
             receiver_socket: join_multicast(network_scope)?,
         })
