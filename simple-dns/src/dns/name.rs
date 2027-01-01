@@ -325,12 +325,11 @@ impl<'a> WireWrite<'a> for Name<'a> {
         for (i, label) in self.iter().enumerate() {
             // `get_ptr` also registers the labels as a target, which a name written in full must
             // not become
-            if options.compression {
-                if let Some(p) = out.get_ptr(&self.labels[i..]) {
+            if options.compression
+                && let Some(p) = out.get_ptr(&self.labels[i..]) {
                     out.write_all(&(p | POINTER_MASK_U16).to_be_bytes())?;
                     return Ok(());
                 }
-            }
 
             if label.len() > MAX_LABEL_LENGTH {
                 return Err(crate::SimpleDnsError::InvalidServiceLabel);

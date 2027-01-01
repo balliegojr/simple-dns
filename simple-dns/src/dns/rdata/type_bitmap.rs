@@ -15,11 +15,10 @@ pub(super) fn parse<'a>(data: &mut BytesBuffer<'a>) -> crate::Result<Vec<NsecTyp
 
     while data.has_remaining() {
         let window_block = data.get_u8()?;
-        if let Some(prev_window_block) = prev_window_block {
-            if window_block <= prev_window_block {
+        if let Some(prev_window_block) = prev_window_block
+            && window_block <= prev_window_block {
                 return Err(crate::SimpleDnsError::InvalidDnsPacket);
             }
-        }
 
         prev_window_block = Some(window_block);
 

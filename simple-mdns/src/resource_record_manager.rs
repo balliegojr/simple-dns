@@ -262,8 +262,8 @@ impl<'a> ResourceRecordManager<'a> {
         if filter.subdomain {
             let mut domain_resources: BTreeMap<&Vec<u8>, HashSet<&ResourceRecord>> =
                 Default::default();
-            if filter.authoritative {
-                if let Some(authoritative) = self.authoritative.subtrie(&key) {
+            if filter.authoritative
+                && let Some(authoritative) = self.authoritative.subtrie(&key) {
                     for (domain, resources) in authoritative.iter() {
                         domain_resources
                             .entry(domain)
@@ -271,10 +271,9 @@ impl<'a> ResourceRecordManager<'a> {
                             .extend(resources);
                     }
                 }
-            }
 
-            if filter.cached {
-                if let Some(cached) = self.cached.subtrie(&key) {
+            if filter.cached
+                && let Some(cached) = self.cached.subtrie(&key) {
                     for (domain, resources) in cached.iter() {
                         let non_expired: Vec<&ResourceRecord> =
                             resources.iter().filter_map(filter_expired).collect();
@@ -287,7 +286,6 @@ impl<'a> ResourceRecordManager<'a> {
                         }
                     }
                 }
-            }
 
             found.extend(
                 domain_resources
@@ -297,17 +295,15 @@ impl<'a> ResourceRecordManager<'a> {
             );
         } else {
             let mut resources = Vec::new();
-            if filter.authoritative {
-                if let Some(authoritative) = self.authoritative.get(&key) {
+            if filter.authoritative
+                && let Some(authoritative) = self.authoritative.get(&key) {
                     resources.extend(authoritative);
                 }
-            }
 
-            if filter.cached {
-                if let Some(cached) = self.cached.get(&key) {
+            if filter.cached
+                && let Some(cached) = self.cached.get(&key) {
                     resources.extend(cached.iter().filter_map(filter_expired));
                 }
-            }
 
             if !resources.is_empty() {
                 found.push(resources);

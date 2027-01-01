@@ -152,22 +152,20 @@ impl<'a> WireParse<'a> for SVCB<'a> {
             let param = SVCParam::parse(data, options)?;
             let key = param.key_code();
 
-            if let Some(p_key) = previous_key {
-                if key <= p_key {
+            if let Some(p_key) = previous_key
+                && key <= p_key {
                     return Err(crate::SimpleDnsError::InvalidDnsPacket);
                 }
-            }
 
             previous_key = Some(key);
             params.insert(key, param);
         }
 
         // RFC 9460 section 8, the mandatory keys must be in the record
-        if let Some(SVCParam::Mandatory(keys)) = params.get(&0) {
-            if !keys.iter().all(|key| params.contains_key(key)) {
+        if let Some(SVCParam::Mandatory(keys)) = params.get(&0)
+            && !keys.iter().all(|key| params.contains_key(key)) {
                 return Err(crate::SimpleDnsError::InvalidDnsPacket);
             }
-        }
 
         // RFC 9460 section 7.1.1, `no-default-alpn` needs `alpn`
         if params.contains_key(&2) && !params.contains_key(&1) {

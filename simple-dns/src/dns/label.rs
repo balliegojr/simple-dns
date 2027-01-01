@@ -119,11 +119,10 @@ impl<'a> Label<'a> {
             return false;
         }
 
-        if let Some(first) = self.data.first() {
-            if !first.is_ascii_alphanumeric() {
+        if let Some(first) = self.data.first()
+            && !first.is_ascii_alphanumeric() {
                 return false;
             }
-        }
 
         if !self
             .data
@@ -134,11 +133,10 @@ impl<'a> Label<'a> {
             return false;
         }
 
-        if let Some(last) = self.data.last() {
-            if !last.is_ascii_alphanumeric() {
+        if let Some(last) = self.data.last()
+            && !last.is_ascii_alphanumeric() {
                 return false;
             }
-        }
 
         true
     }

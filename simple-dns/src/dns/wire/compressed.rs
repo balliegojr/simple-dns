@@ -51,11 +51,10 @@ impl<'a, W: Write + Seek> WireWriter<'a> for Compressed<'a, '_, W> {
             BTreeEntry::Occupied(e) => Some(*e.get()),
             BTreeEntry::Vacant(e) => {
                 // Without a position the labels can't be pointed at, which only costs compression
-                if let Ok(position) = self.writer.stream_position() {
-                    if position <= MAX_COMPRESSION_OFFSET {
+                if let Ok(position) = self.writer.stream_position()
+                    && position <= MAX_COMPRESSION_OFFSET {
                         e.insert(position as u16);
                     }
-                }
                 None
             }
         }
