@@ -1,6 +1,9 @@
 #![warn(missing_docs)]
 #![doc = include_str!("../README.md")]
-use std::{collections::HashSet, net::SocketAddr};
+use std::{
+    collections::HashSet,
+    net::{IpAddr, SocketAddr},
+};
 
 use resource_record_manager::DomainResourceFilter;
 use simple_dns::{
@@ -90,6 +93,40 @@ pub(crate) fn answers_any(questions: &[Question], record: &ResourceRecord) -> bo
             && record.match_qclass(q.qclass)
             && (record.match_qtype(q.qtype) || record.match_qtype(TYPE::CNAME.into()))
     })
+}
+
+/// Addresses that can't be reached from outside the local network
+fn is_local_address(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V6(ip) => {
+            let prefix = ip.segments()[0];
+            // Link-local and unique local addresses
+            ip.is_loopback() || prefix & 0xffc0 == 0xfe80 || prefix & 0xfe00 == 0xfc00
+        }
+    }
+}
+
+/// Parses a message sent directly to this host instead of to the multicast group, returning it if
+/// it is a query to answer. Only the local network is answered, and responses are not accepted,
+/// RFC 6762 §5.5 and §11
+#[allow(unused)]
+pub(crate) fn parse_direct_query(data: &[u8], source: SocketAddr) -> Option<Packet<'_>> {
+    if !is_local_address(source.ip()) {
+        return None;
+    }
+
+    let mut packet = parse_packet(data).ok()?;
+    if packet.has_flags(PacketFlag::RESPONSE) || !is_standard_message(&packet) {
+        return None;
+    }
+
+    // The reply is sent directly too
+    for question in &mut packet.questions {
+        question.unicast_response = true;
+    }
+
+    Some(packet)
 }
 
 /// Legacy unicast queries are not sent from the mDNS port, RFC 6762 §6.7
@@ -293,6 +330,23 @@ mod tests {
             false,
         ));
         packet
+    }
+
+    #[test]
+    fn only_local_queries_are_answered_directly() {
+        let bytes = query_for("host.local", TYPE::A, 1)
+            .build_bytes_vec()
+            .unwrap();
+        for local in ["192.168.1.2:5353", "[fe80::1]:40000", "[::ffff:10.0.0.1]:5353"] {
+            let query = parse_direct_query(&bytes, local.parse().unwrap()).unwrap();
+            assert!(query.questions[0].unicast_response);
+        }
+        for remote in ["8.8.8.8:5353", "[2001:db8::1]:5353"] {
+            assert!(parse_direct_query(&bytes, remote.parse().unwrap()).is_none());
+        }
+
+        let response = Packet::new_reply(1).build_bytes_vec().unwrap();
+        assert!(parse_direct_query(&response, "10.0.0.1:5353".parse().unwrap()).is_none());
     }
 
     #[test]

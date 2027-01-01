@@ -94,6 +94,10 @@ impl ServiceDiscovery {
         };
 
         service_discovery.receive_packets_loop(on_discovery)?;
+        // Elsewhere the multicast messages can't be kept out of the sender socket
+        if cfg!(target_os = "linux") {
+            service_discovery.receive_direct_queries_loop()?;
+        }
         service_discovery.refresh_known_instances()?;
         service_discovery.announce(false);
 
@@ -237,6 +241,43 @@ impl ServiceDiscovery {
         {
             log::info!("Failed to advertise service");
         }
+    }
+
+    /// Answers the queries sent to this host instead of to the multicast group
+    fn receive_direct_queries_loop(&self) -> std::io::Result<()> {
+        let resources = self.resource_manager.clone();
+        let multicast_address = self.network_scope.socket_address();
+        let socket = self.sender_socket.try_clone()?;
+        socket.set_read_timeout(None)?;
+
+        std::thread::spawn(move || {
+            let mut recv_buffer = [0u8; MAX_MDNS_PACKET_SIZE];
+            loop {
+                let (count, addr) = match socket.recv_from(&mut recv_buffer) {
+                    Ok(received) => received,
+                    Err(err) => {
+                        log::error!("Failed to read network information {err}");
+                        continue;
+                    }
+                };
+
+                let Some(query) = crate::parse_direct_query(&recv_buffer[..count], addr) else {
+                    continue;
+                };
+                match crate::encode_reply(
+                    query,
+                    &resources.read().unwrap(),
+                    addr,
+                    multicast_address,
+                ) {
+                    Ok(Some((reply, reply_addr))) => send_packet(&socket, &reply, &reply_addr),
+                    Ok(None) => log::debug!("No reply to send"),
+                    Err(err) => log::error!("Failed to build reply {err}"),
+                }
+            }
+        });
+
+        Ok(())
     }
 
     fn receive_packets_loop(

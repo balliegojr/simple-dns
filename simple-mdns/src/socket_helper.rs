@@ -30,6 +30,20 @@ pub fn sender_socket(network_scope: NetworkScope) -> io::Result<UdpSocket> {
         NetworkScope::V4 | NetworkScope::V6 => {}
     }
 
+    // Keeps the IPv4 multicast messages out of the IPv6 socket
+    if !network_scope.is_v4() {
+        socket.set_only_v6(true)?;
+    }
+
+    // The socket is read for the messages sent to this host, the multicast ones are received by
+    // the socket of `join_multicast`
+    #[cfg(target_os = "linux")]
+    if network_scope.is_v4() {
+        socket.set_multicast_all_v4(false)?;
+    } else {
+        socket.set_multicast_all_v6(false)?;
+    }
+
     // RFC 6762 §6: mDNS messages MUST be sent from UDP source port 5353
     socket.bind(&SockAddr::from(SocketAddr::new(unspecified, MULTICAST_PORT)))?;
 

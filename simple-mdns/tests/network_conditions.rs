@@ -8,7 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use simple_dns::{rdata::RData, rdata::SRV, Name, Packet, PacketFlag, ResourceRecord, CLASS};
+use simple_dns::{
+    rdata::RData, rdata::SRV, Name, Packet, PacketFlag, Question, ResourceRecord, CLASS, TYPE,
+};
 use simple_mdns::{
     async_discovery::ServiceDiscovery, sync_discovery, InstanceInformation, NetworkScope,
     SimpleMdnsError,
@@ -215,4 +217,55 @@ async fn discovery_keeps_running_while_the_channel_is_full() {
 
     assert_eq!("first", rx.recv().await.unwrap().unescaped_instance_name());
     assert_eq!("b", rx.recv().await.unwrap().unescaped_instance_name());
+}
+
+/// Sends a query to the address of this host instead of the multicast group
+fn assert_direct_query_is_answered(service: &str) {
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+
+    let mut query = Packet::new_query(7);
+    query.questions.push(Question::new(
+        Name::new_unchecked(service),
+        TYPE::PTR.into(),
+        CLASS::IN.into(),
+        false,
+    ));
+    socket
+        .send_to(&query.build_bytes_vec().unwrap(), "10.0.0.1:5353")
+        .unwrap();
+
+    let mut buffer = [0u8; 9000];
+    let (count, _) = socket.recv_from(&mut buffer).expect("No reply");
+    assert_eq!(7, Packet::parse(&buffer[..count]).unwrap().id());
+}
+
+#[test]
+fn sync_discovery_answers_direct_queries() {
+    if !in_own_namespace("sync_discovery_answers_direct_queries") {
+        return;
+    }
+
+    add_network();
+    let service = "_syncdirect._tcp.local";
+    let _discovery = sync_discovery::ServiceDiscovery::new(instance("a"), service, 60).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_direct_query_is_answered(service);
+}
+
+#[test]
+fn async_discovery_answers_direct_queries() {
+    if !in_own_namespace("async_discovery_answers_direct_queries") {
+        return;
+    }
+
+    add_network();
+    let service = "_asyncdirect._tcp.local";
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let _discovery = ServiceDiscovery::new(instance("a"), service, 60).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_direct_query_is_answered(service);
 }
