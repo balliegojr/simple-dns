@@ -199,14 +199,9 @@ async fn discovery_keeps_running_while_the_channel_is_full() {
     let service = "_full._tcp.local";
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     tx.send(instance("first")).await.unwrap();
-    let mut a = ServiceDiscovery::new_with_scope(
-        instance("a"),
-        service,
-        60,
-        Some(tx),
-        NetworkScope::V4,
-    )
-    .unwrap();
+    let mut a =
+        ServiceDiscovery::new_with_scope(instance("a"), service, 60, Some(tx), NetworkScope::V4)
+            .unwrap();
     sleep(500).await;
     let _b = ServiceDiscovery::new(instance("b"), service, 60).unwrap();
     sleep(2000).await;
