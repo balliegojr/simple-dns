@@ -6,7 +6,7 @@ edition = "2024"
 [dev-dependencies]
 criterion = "0.5"
 
-[dependencies.simple-dns]
+[dev-dependencies.simple-dns]
 path = ".."
 
 [lib]

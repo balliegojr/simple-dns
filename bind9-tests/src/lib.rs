@@ -100,7 +100,7 @@ pub fn text_to_wire(data: &str, class: u16, type_: u16) -> Vec<u8> {
 }
 
 unsafe fn buffer_init_and_set(data: &mut [u8]) -> isc_buffer_t {
-    let mut buffer = buffer_init(data);
+    let mut buffer = unsafe { buffer_init(data) };
 
     buffer.used += data.len() as u32;
     buffer.active = buffer.used;
@@ -109,7 +109,7 @@ unsafe fn buffer_init_and_set(data: &mut [u8]) -> isc_buffer_t {
 }
 
 unsafe fn buffer_init(buffer: &mut [u8]) -> isc_buffer_t {
-    let mut b: isc_buffer_t = mem::zeroed();
+    let mut b: isc_buffer_t = unsafe { mem::zeroed() };
 
     b.base = buffer.as_mut_ptr() as *mut std::ffi::c_void;
     b.length = buffer.len() as u32;
